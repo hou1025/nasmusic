@@ -41,6 +41,7 @@ class NasRepository(
         override fun listDir(path: String): List<NasEntry> = delegate.listDir(path)
         override fun open(path: String): NasRandomAccess = delegate.open(path)
         override fun delete(path: String): Boolean = delegate.delete(path)
+        override fun ping() = delegate.ping()
         override fun close() = Unit
     }
 

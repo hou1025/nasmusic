@@ -76,6 +76,11 @@ interface NasBrowser {
     fun open(path: String): NasRandomAccess
     /** 删除远程文件；不支持删除的音源返回 false，不抛异常。 */
     fun delete(path: String): Boolean = false
+    /**
+     * 轻量连通性探测：只发一次最小请求验证网络与凭据，不拉取曲库。
+     * 默认用根目录列目录；飞牛/在线源按需覆盖，避免探测一次就把全库拉下来。
+     */
+    fun ping() { listDir("") }
     fun close()
 }
 
@@ -205,6 +210,9 @@ object NasClients {
  */
 class FnosBrowser(private val config: NasConfig) : NasBrowser {
     private val api = FnosApi(config.baseUrl, config.username, config.password, config.id)
+
+    /** 只发一次 /initialization/state，验证可达与凭据，不拉曲库。 */
+    override fun ping() { api.probe() }
 
     override fun listDir(path: String): List<NasEntry> {
         if (path.trim('/').isNotEmpty()) return emptyList()
@@ -472,6 +480,14 @@ class OnlineBrowser(
     private val api: OnlineMusicApi
 ) : NasBrowser {
     private val source: NasSource = api.sourceOf(config)
+
+    /** 轻量探测：/rest/ping.view，一次请求即可，不分页拉全库。 */
+    override fun ping() {
+        val result = runBlocking(Dispatchers.IO) {
+            api.testConnection(config.baseUrl, config.username, config.password)
+        }
+        result.getOrThrow()
+    }
 
     override fun listDir(path: String): List<NasEntry> {
         if (path.trim('/').isNotEmpty()) return emptyList()

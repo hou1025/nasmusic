@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.nasmusic.player.core.Pinyin
 import com.nasmusic.player.core.Song
 import com.nasmusic.player.playback.PlaybackUiState
 
@@ -359,14 +360,34 @@ private fun GroupedSongList(
     // 没有网络源时强制回到「全部」，不显示筛选栏，本地歌曲平铺。
     val effectiveFilter = if (!hasNetwork) 0 else filter
 
-    // 当前筛选要展示的队列
-    val shown = when (effectiveFilter) {
+    // 当前筛选要展示的队列：按拼音首字母排序，配合右侧字母索引条快速定位
+    val baseShown = when (effectiveFilter) {
         1 -> network
         2 -> local
         else -> songs
     }
+    val shown = remember(baseShown) {
+        baseShown.sortedWith(
+            compareBy<Song> { s ->
+                val c = Pinyin.initialLetter(s.title)
+                if (c == '#') '{' else c // '#' 排到 Z 之后
+            }.thenBy { it.title.lowercase() }
+        )
+    }
 
-    LazyColumn(modifier = modifier, state = listState) {
+    // 字母 -> 列表首个位置（含可能的来源筛选栏占位项）
+    val headerOffset = if (hasNetwork) 1 else 0
+    val letterToIndex = remember(shown) {
+        shown.mapIndexedNotNull { i, s ->
+            val c = Pinyin.initialLetter(s.title)
+            if (c in 'A'..'Z') c to (i + headerOffset) else null
+        }.distinctBy { it.first }.associate { it.first to it.second }
+    }
+    val availableLetters = remember(letterToIndex) { letterToIndex.keys.sorted() }
+    val indexScope = rememberCoroutineScope()
+
+    Box(modifier) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState) {
         // 筛选栏放在原「网络音乐源」那一行，三个选项排在一起、可点击切换
         if (hasNetwork) {
             item(key = "source_filter") {
@@ -427,6 +448,17 @@ private fun GroupedSongList(
                 }
             )
         }
+    }
+    // 右侧字母索引：拖到某字母即跳到该字母第一首歌，气泡显示当前字母
+    AlphabetIndexBar(
+        availableLetters = availableLetters,
+        onPick = { ch ->
+            letterToIndex[ch]?.let { idx ->
+                indexScope.launch { listState.scrollToItem(idx) }
+            }
+        },
+        modifier = Modifier.align(Alignment.CenterEnd)
+    )
     }
 }
 

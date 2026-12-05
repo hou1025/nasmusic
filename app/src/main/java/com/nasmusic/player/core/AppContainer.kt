@@ -8,6 +8,7 @@ import com.nasmusic.player.data.LyricsStore
 import com.nasmusic.player.data.MetadataPrefetcher
 import com.nasmusic.player.data.MusicRepository
 import com.nasmusic.player.data.NasCacheManager
+import com.nasmusic.player.data.SongDownloader
 import com.nasmusic.player.data.OnlineMusicApi
 import com.nasmusic.player.data.NasCredentialsCrypto
 import com.nasmusic.player.data.NasRepository
@@ -32,6 +33,8 @@ class AppContainer(private val appContext: Context) {
         NasRepository(appContext, database.nasSourceDao(), database.songDao(), database.playlistDao(), crypto)
     }
     val nasCache by lazy { NasCacheManager(appContext, settings, nasRepository) }
+    /** 网络音源歌曲下载到本地公共音乐目录（与临时缓存分开，持久保存且进系统媒体库）。 */
+    val songDownloader by lazy { SongDownloader(appContext, nasRepository) }
     val nasScanner by lazy {
         NasScanner(appContext, nasRepository, database.songDao(), settings, onlineApi)
     }

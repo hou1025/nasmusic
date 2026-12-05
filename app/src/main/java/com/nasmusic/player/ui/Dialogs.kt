@@ -22,6 +22,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,22 @@ fun SongOptionsMenu(
                 text = { Text("编辑标签") },
                 onClick = { expanded = false; onEditTags() }
             )
+            // 网络音源（SMB/WebDAV/飞牛/在线源）可下载到本地公共音乐目录，作为本地歌曲保存
+            if (song.isNas) {
+                val downloading by vm.downloading.collectAsStateWithLifecycle()
+                val progress = downloading[song.id]
+                DropdownMenuItem(
+                    text = { Text(if (progress != null) "下载中 $progress" else "下载到本地") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = null
+                        )
+                    },
+                    enabled = progress == null,
+                    onClick = { expanded = false; vm.downloadSong(song) }
+                )
+            }
             if (canDeleteLocal) {
                 DropdownMenuItem(
                     text = { Text("删除本地文件", color = MaterialTheme.colorScheme.error) },

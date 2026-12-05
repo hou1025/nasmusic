@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.nasmusic.player.core.LibraryFilterState
+import com.nasmusic.player.core.Pinyin
 import com.nasmusic.player.core.SettingsStore
 import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.SourceType
@@ -71,10 +72,20 @@ class MusicRepository(
     fun search(query: String): Flow<List<Song>> = allSongs.map { list ->
         val q = query.trim()
         if (q.isBlank()) emptyList()
-        else list.filter { s ->
-            s.title.contains(q, true) || s.artist.contains(q, true) ||
-                s.album.contains(q, true) || s.folder.contains(q, true) ||
-                s.uri.contains(q, true)
+        else {
+            // 字母查询走拼音匹配：全拼 / 首字母都能命中中文歌名与歌手。
+            // query 含中文时仍走原文匹配，Pinyin.matches 内部会跳过非拉丁输入。
+            val lq = q.lowercase(java.util.Locale.ROOT).replace(" ", "")
+            val isLatin = lq.all { it in 'a'..'z' || it in '0'..'9' }
+            list.filter { s ->
+                s.title.contains(q, true) || s.artist.contains(q, true) ||
+                    s.album.contains(q, true) || s.folder.contains(q, true) ||
+                    s.uri.contains(q, true) ||
+                    (isLatin && (
+                        Pinyin.matches(s.title, lq) || Pinyin.matches(s.artist, lq) ||
+                            Pinyin.matches(s.album, lq)
+                        ))
+            }
         }
     }
 

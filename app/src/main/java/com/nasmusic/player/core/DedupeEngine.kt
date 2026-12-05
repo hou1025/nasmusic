@@ -211,7 +211,33 @@ object DedupeEngine {
 
     private data class Match(val level: DedupeLevel, val similarity: Float, val reason: String)
 
+    /**
+     * 跨来源同曲判定（本地 vs 网络音源）。
+     *
+     * 本地文件与飞牛/WebDAV/在线源上的同一首歌，体积、码率、容器往往不同
+     * （本地 FLAC vs 云端 MP3），走不到 sizeSame / bitrateSame 那两层；
+     * 时长也可能因版本差异超出窗口。因此单独按「规范化标题 + 歌手」判定，
+     * 只要标题高度一致就认定为同一录音，让本地与网络副本进同一组统一处理。
+     */
+    private fun matchCrossSource(a: Song, b: Song, na: Norm, nb: Norm): Match? {
+        if (a.sourceType == b.sourceType) return null
+        if (na.title.length < 2 || nb.title.length < 2) return null
+        val sim = dice(na.title, nb.title)
+        // 标题完全一致，或高度相似（如「晴天 (Live)」与「晴天」规范化后一致）
+        if (sim >= 0.85f && artistCompatible(na, nb, 0.5f)) {
+            return Match(
+                DedupeLevel.SAME_RECORDING,
+                0.86f,
+                "本地与网络音源的同名歌曲（${a.sourceLabel} / ${b.sourceLabel}）"
+            )
+        }
+        return null
+    }
+
     private fun match(a: Song, b: Song, na: Norm, nb: Norm, cfg: DedupeSettings): Match? {
+        // 跨来源先走专用判定：标题一致即配对，不受体积/码率/时长差异影响
+        matchCrossSource(a, b, na, nb)?.let { return it }
+
         // ---- 第 1 层：完全相同的文件 ----
         if (a.uri == b.uri) {
             return Match(DedupeLevel.EXACT, 1f, "曲库中同一路径被重复收录")
@@ -319,9 +345,43 @@ object DedupeEngine {
                 }
             }
         }
+        // 标题索引通道：时长滑窗按毫秒排序，本地与网络副本时长差几秒就落不到同一窗口，
+        // 导致「本地一首 + 云上一首」永远配不上对。这里按规范化标题再补一轮，
+        // 只看标题/歌手，让跨来源同曲进入同一组；同来源的标题碰撞由时长窗那条路把关，
+        // 避免「同一首歌的不同 live 版本」被误并。
+        val byTitle = HashMap<String, MutableList<Int>>()
+        for (i in 0 until n) {
+            val t = norms[i].title
+            if (t.length >= 2) byTitle.getOrPut(t) { ArrayList() }.add(i)
+        }
+        val existing = HashSet<Long>()
+        for (p in out) existing.add(pairKey(p.a, p.b))
+        for ((_, idxs) in byTitle) {
+            if (shouldStop()) break
+            for (x in idxs.indices) {
+                for (y in x + 1 until idxs.size) {
+                    val i = idxs[x]
+                    val j = idxs[y]
+                    if (songs[i].sourceType == songs[j].sourceType) continue
+                    val key = pairKey(i, j)
+                    if (!existing.add(key)) continue
+                    val m = matchCrossSource(songs[i], songs[j], norms[i], norms[j]) ?: continue
+                    if (m.similarity >= cfg.ceiling) {
+                        out.add(DedupePair(i, j, m.similarity, m.level, m.reason))
+                    }
+                }
+            }
+        }
         onProgress(n, n, out.size)
         if (out.size > flushed) onPairs(out.subList(flushed, out.size).toList())
         return out
+    }
+
+    /** 配对去重键：小下标放高位，避免 (a,b)/(b,a) 重复入组。 */
+    private fun pairKey(a: Int, b: Int): Long {
+        val lo = minOf(a, b)
+        val hi = maxOf(a, b)
+        return (lo.toLong() shl 32) or (hi.toLong() and 0xffffffffL)
     }
 
     private class UnionFind(n: Int) {

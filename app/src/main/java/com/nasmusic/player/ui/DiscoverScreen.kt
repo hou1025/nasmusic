@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -42,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Favorite
@@ -92,6 +95,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -124,6 +128,8 @@ private sealed interface RightPane {
     data object SoundEffect : RightPane
     /** 音乐去重：横屏车机内嵌右栏，左侧播放卡片常驻。 */
     data object Dedupe : RightPane
+    /** 快捷入口（随机漫游 / 我的收藏 / 最近添加）：打开可选列表，而不是直接播放。 */
+    data class QuickList(val kind: String) : RightPane
 }
 
 /**
@@ -160,6 +166,7 @@ fun DiscoverScreen(
     // 搜索词提升到发现页：搜索作为右栏二级页面，输入即在这里过滤
     val query by vm.query.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
+    var showCreatePlaylist by remember { mutableStateOf(false) }
     // 右栏二级页面（FN 登录 / NAS 浏览 / 歌单详情）内嵌在发现页里，左侧播放卡片常驻不受影响。
     // startInSound=true 时（横屏独立音效入口）初始就落在音效页，同样保留左侧播放卡片。
     var rightPane by remember {
@@ -225,7 +232,10 @@ fun DiscoverScreen(
                             SimpleTopBar(title = "搜索", onBack = backToTabs)
                             AppSearchBar(
                                 query = query,
-                                onQueryChange = { vm.setQuery(it) },
+                                onQueryChange = {
+                                    vm.setQuery(it)
+                                    if (it.isNotBlank()) vm.rememberSearch(it)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp * uiScale, vertical = 8.dp * uiScale)
@@ -275,6 +285,81 @@ fun DiscoverScreen(
                             }
                         }
                     }
+                    is RightPane.QuickList -> {
+                        // 快捷入口打开可选列表：点列表中的歌才播放，不再一点卡片就直接播放。
+                        val (title, list) = when (pane.kind) {
+                            "shuffle" -> "随机漫游" to songs.shuffled()
+                            "favorites" -> "我的收藏" to favorites
+                            "recent" -> "最近添加" to songs.sortedByDescending { it.lastModified }.take(50)
+                            else -> "歌曲" to songs
+                        }
+                        Column(Modifier.fillMaxSize()) {
+                            SimpleTopBar(
+                                title = title,
+                                onBack = backToTabs,
+                                actions = {
+                                    if (list.isNotEmpty()) {
+                                        androidx.compose.material3.TextButton(
+                                            onClick = { playerVm.playSongs(list) }
+                                        ) { androidx.compose.material3.Text("全部播放") }
+                                    }
+                                }
+                            )
+                            Text(
+                                "${list.size} 首 · 点击选歌播放",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                            if (list.isEmpty()) {
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    EmptyState("这里还没有歌曲")
+                                }
+                            } else {
+                                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                                    items(list, key = { it.id }) { song ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    playerVm.playSongs(list, list.indexOf(song))
+                                                    backToTabs()
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                Icons.Default.MusicNote,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    song.title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    song.artist.ifBlank { "未知歌手" },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            Text(
+                                                song.sourceLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     RightPane.None -> when (tab) {
                         0 -> DiscoverFeed(
                             playerVm = playerVm,
@@ -288,6 +373,8 @@ fun DiscoverScreen(
                             onOpenPlaylist = { id -> rightPane = RightPane.Playlist(id) },
                             onOpenSound = { rightPane = RightPane.SoundEffect },
                             onOpenDedupe = { rightPane = RightPane.Dedupe },
+                            onOpenQuickList = { kind -> rightPane = RightPane.QuickList(kind) },
+                            onAddPlaylist = { showCreatePlaylist = true },
                             scale = uiScale
                         )
                         1 -> LibraryScreen(vm, playerVm, nav)
@@ -334,6 +421,10 @@ fun DiscoverScreen(
                 tabs()
             }
         }
+    }
+    // 「我的歌单」右侧 + ：直接在这里新建歌单，不必跳到「我的」页面
+    if (showCreatePlaylist) {
+        CreatePlaylistDialog(vm, onDismiss = { showCreatePlaylist = false })
     }
 }
 
@@ -1173,6 +1264,8 @@ private fun DiscoverFeed(
     onOpenPlaylist: (String) -> Unit,
     onOpenSound: () -> Unit,
     onOpenDedupe: () -> Unit = {},
+    onOpenQuickList: (String) -> Unit = {},
+    onAddPlaylist: () -> Unit = {},
     scale: Float = 1f
 ) {
     Column(
@@ -1206,22 +1299,15 @@ private fun DiscoverFeed(
             },
             {
                 QuickCard("随机漫游", listOf(Color(0xFFA7ABB4), Color(0xFF8B9099)),
-                    scale = scale, onClick = {
-                    if (songs.isNotEmpty()) playerVm.playSongs(songs.shuffled())
-                })
+                    scale = scale, onClick = { onOpenQuickList("shuffle") })
             },
             {
                 QuickCard("我的收藏", listOf(Color(0xFF1D3A70), Color(0xFF0E214A)),
-                    scale = scale, onClick = {
-                    if (favorites.isNotEmpty()) playerVm.playSongs(favorites)
-                })
+                    scale = scale, onClick = { onOpenQuickList("favorites") })
             },
             {
                 QuickCard("最近添加", listOf(Color(0xFFA68C71), Color(0xFF7C664F)),
-                    scale = scale, onClick = {
-                    val recent = songs.sortedByDescending { it.lastModified }.take(50)
-                    if (recent.isNotEmpty()) playerVm.playSongs(recent)
-                })
+                    scale = scale, onClick = { onOpenQuickList("recent") })
             },
             {
                 QuickCard(
@@ -1261,7 +1347,7 @@ private fun DiscoverFeed(
         }
 
         Spacer(Modifier.height(20.dp * scale))
-        SectionTitle("我的歌单", onMore = onOpenLocal, scale = scale)
+        SectionTitle("我的歌单", onMore = onOpenLocal, onAdd = onAddPlaylist, scale = scale)
         Spacer(Modifier.height(8.dp * scale))
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -1289,9 +1375,14 @@ private fun DiscoverFeed(
         Spacer(Modifier.height(20.dp * scale))
         SectionTitle("最近播放", onMore = onOpenLocal, scale = scale)
         Spacer(Modifier.height(8.dp * scale))
-        val recent = state.queue.take(6)
+        // 真正的「最近播放」：按最近实际播放过的曲目 id 映射曲库，
+        // 与当前播放队列无关（旧实现取 queue.take(6)，显示的是队列前几首而非最近听过的）。
+        val byId = remember(songs) { songs.associateBy { it.id } }
+        val recent = remember(state.recentSongIds, byId) {
+            state.recentSongIds.mapNotNull { byId[it] }.take(6)
+        }
         if (recent.isEmpty()) {
-            Text("播放歌曲后，这里会显示最近队列",
+            Text("播放歌曲后，这里会显示最近听过的歌曲",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
@@ -1301,8 +1392,7 @@ private fun DiscoverFeed(
             ) {
                 recent.forEachIndexed { index, song ->
                     RecentCard(song, index, scale = scale) {
-                        val i = state.queue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-                        playerVm.playSongs(state.queue, i)
+                        playerVm.playSong(song)
                     }
                 }
             }
@@ -1349,13 +1439,23 @@ private fun BannerCard(
 }
 
 @Composable
-private fun SectionTitle(title: String, onMore: (() -> Unit)? = null, scale: Float = 1f) {
+private fun SectionTitle(
+    title: String,
+    onMore: (() -> Unit)? = null,
+    onAdd: (() -> Unit)? = null,
+    scale: Float = 1f
+) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp * scale), fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.weight(1f))
+        if (onAdd != null) {
+            IconButton(onClick = onAdd, modifier = Modifier.size(40.dp * scale)) {
+                Icon(Icons.Default.Add, contentDescription = "新建歌单")
+            }
+        }
         if (onMore != null) {
             IconButton(onClick = onMore, modifier = Modifier.size(48.dp * scale)) {
                 Icon(Icons.Default.ChevronRight, contentDescription = "查看全部")

@@ -784,7 +784,10 @@ private fun PlayerSearchOverlay(
                 }
                 AppSearchBar(
                     query = query,
-                    onQueryChange = { vm.setQuery(it) },
+                    onQueryChange = {
+                        vm.setQuery(it)
+                        if (it.isNotBlank()) vm.rememberSearch(it)
+                    },
                     modifier = Modifier.weight(1f).padding(start = 4.dp)
                 )
             }

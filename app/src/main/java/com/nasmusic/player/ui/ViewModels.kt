@@ -181,7 +181,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setQuery(value: String) { _query.value = value }
 
+    // ---------- 搜索历史 ----------
+    private val searchPrefs = context.getSharedPreferences("nasmusic_search", Context.MODE_PRIVATE)
+    private val _searchHistory = MutableStateFlow(readSearchHistory())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
+    private fun readSearchHistory(): List<String> {
+        val raw = searchPrefs.getString("history", "") ?: ""
+        return if (raw.isBlank()) emptyList()
+        else runCatching {
+            org.json.JSONArray(raw).let { arr ->
+                (0 until arr.length()).map { arr.getString(it) }.filter { it.isNotBlank() }.take(20)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 搜索时记录关键词：去重、置顶、上限 20 条。 */
+    fun rememberSearch(value: String) {
+        val q = value.trim()
+        if (q.isBlank()) return
+        val next = (listOf(q) + _searchHistory.value.filterNot { it.equals(q, true) }).distinct().take(20)
+        _searchHistory.value = next
+        searchPrefs.edit().putString("history", org.json.JSONArray(next).toString()).apply()
+    }
+
+    fun removeSearchHistory(value: String) {
+        val next = _searchHistory.value.filterNot { it == value }
+        _searchHistory.value = next
+        searchPrefs.edit().putString("history", org.json.JSONArray(next).toString()).apply()
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        searchPrefs.edit().remove("history").apply()
+    }
+
     fun emit(message: String) { viewModelScope.launch { _message.emit(message) } }
+
+    /** 正在下载到本地的歌曲：songId -> 进度文本，用于菜单防重复点击与状态展示。 */
+    private val _downloading = MutableStateFlow<Map<String, String>>(emptyMap())
+    val downloading: StateFlow<Map<String, String>> = _downloading.asStateFlow()
+
+    /**
+     * 把网络音源歌曲下载到本机公共音乐目录。下载与临时缓存分开：
+     * 下载持久化且进系统媒体库，完成后重新扫描本地曲库，作为本地歌曲出现。
+     */
+    fun downloadSong(song: Song) {
+        if (!song.isNas) {
+            emit("本地歌曲无需下载")
+            return
+        }
+        if (_downloading.value.containsKey(song.id)) {
+            emit("「${song.title}」正在下载中")
+            return
+        }
+        viewModelScope.launch {
+            _downloading.value = _downloading.value + (song.id to "准备中")
+            val result = container.songDownloader.download(song) { done, total ->
+                val pct = if (total > 0) "${(done * 100 / total).coerceIn(0, 100)}%" else "${done / 1024}KB"
+                _downloading.value = _downloading.value + (song.id to pct)
+            }
+            _downloading.value = _downloading.value - song.id
+            result.fold(
+                onSuccess = {
+                    // 让下载的歌曲立刻作为本地曲目进入曲库，无需用户手动刷新
+                    container.musicRepository.scanLocal()
+                    _message.emit("已下载到本地音乐：${song.title}")
+                },
+                onFailure = { e ->
+                    if (e !is CancellationException)
+                        _message.emit("下载失败：${friendlyError(e)}")
+                }
+            )
+        }
+    }
 
     // ---------- 本地音乐库 ----------
     fun scanLocal() {
@@ -753,6 +826,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 轻量连通性探测：只发一次最小请求，不再为了探测把整个曲库拉下来。 */
+    suspend fun pingNas(sourceId: String) = withContext(Dispatchers.IO) {
+        val browser = container.nasRepository.browserFor(sourceId)
+        try {
+            browser.ping()
+        } catch (e: java.io.IOException) {
+            // 连接可能已失效：销毁缓存浏览器，重建后再试一次
+            container.nasRepository.invalidateBrowser(sourceId)
+            val fresh = container.nasRepository.browserFor(sourceId)
+            try { fresh.ping() } finally { runCatching { fresh.close() } }
+        } finally {
+            runCatching { browser.close() }
+        }
+    }
+
     /**
      * 进入网络音源歌曲列表时调用：逐个探测已保存音源是否可连通，并按连接状态维护曲库。
      * - 连通 → 该音源歌曲保留/显示；
@@ -773,13 +861,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val probes = snapshot.map { source ->
                 async(Dispatchers.IO) {
                     val connected = runCatching {
-                        // 用最短路径做一次真实目录读取，验证网络 + 凭据都可用。
-                        // FNOS 的 listDir 只在根目录真正请求接口，其它路径会直接返回空，
-                        // 因此统一探测根目录，避免「假连通」。
-                        val probePath = if (source.type == SourceType.FNOS ||
-                            source.type == SourceType.ONLINE
-                        ) "/" else source.rootPath
-                        browseNas(source.id, probePath)
+                        // 轻量探测：飞牛只发 /initialization/state、在线源只发 ping.view。
+                        // 旧实现走 listDir 会让飞牛翻页拉完整个曲库、在线源分页拉全库，
+                        // 每次进音乐列表都要几秒~几十秒，这是「连接很慢」的根因。
+                        pingNas(source.id)
                         true
                     }.getOrDefault(false)
                     source to connected

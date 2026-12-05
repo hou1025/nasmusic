@@ -27,12 +27,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -59,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -99,8 +103,12 @@ fun DedupeScreen(
     val folderScope by dedupeVm.folderScope.collectAsStateWithLifecycle()
     val folderOptions by dedupeVm.folderOptions.collectAsStateWithLifecycle()
     val scopeSize by dedupeVm.scopeSize.collectAsStateWithLifecycle()
+    val scopeComposition by dedupeVm.scopeComposition.collectAsStateWithLifecycle()
+    val sourceScope by dedupeVm.sourceScope.collectAsStateWithLifecycle()
+    val libraryComposition by dedupeVm.libraryComposition.collectAsStateWithLifecycle()
 
     var showFolderPicker by remember { mutableStateOf(false) }
+    var showDeletePage by remember { mutableStateOf(false) }
     var showDeleteList by remember { mutableStateOf(true) }
     var armed by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf("") }
@@ -142,9 +150,14 @@ fun DedupeScreen(
         groups.any { g -> g.items.all { selected.contains(it.song.id) } }
     }
     val wastedTotal = groups.sumOf { it.wastedBytes }
+    val sourceScopeLabel = when (sourceScope) {
+        "local" -> "本地音乐"
+        "network" -> "网络音乐"
+        else -> "全部曲库"
+    }
     val scopeLabel = folderScope?.let { f ->
         folderOptions.firstOrNull { it.key == f }?.label ?: f
-    } ?: "全部曲库"
+    } ?: sourceScopeLabel
 
     Column(Modifier.fillMaxSize()) {
         if (!embedded) {
@@ -199,7 +212,7 @@ fun DedupeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                "范围内 $scopeSize 首 · 可选 ${folderOptions.size} 个文件夹",
+                                "本地 ${scopeComposition.first} 首 + 网络 ${scopeComposition.second} 首 · 一起查重",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -345,146 +358,40 @@ fun DedupeScreen(
             }
         }
 
-        // 底部固定操作区：待删清单 + 最下面的「确定删除 N 首」按钮
+        // 底部精简状态条：选择操作与删除确认移到独立页面，不再挡住重复歌曲列表
         if (groups.isNotEmpty()) {
             Surface(tonalElevation = 3.dp, shadowElevation = 8.dp) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                     if (toast.isNotBlank()) {
                         Text(
                             toast,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                     }
-                    if (wholeGroupSelected) {
-                        Text(
-                            "⚠ 有分组被整组选中，删除后这首歌的所有副本都会消失。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                        Spacer(Modifier.height(6.dp))
-                    }
-
-                    // 删除前逐首核对：清单直接可见，不用再点开弹窗
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "待删清单 · ${selectedSongs.size} 首",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { showDeleteList = !showDeleteList }) {
-                            Text(if (showDeleteList) "收起" else "展开")
-                        }
-                    }
-                    if (showDeleteList) {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 132.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            if (selectedSongs.isEmpty()) {
-                                Text(
-                                    "尚未选择要删除的歌曲",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else {
-                                selectedSongs.forEach { song ->
-                                    Row(Modifier.padding(vertical = 3.dp)) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Column {
-                                            Text(
-                                                "${song.title} · ${song.artist.ifBlank { "未知歌手" }}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                listOfNotNull(
-                                                    DedupeEngine.qualityLabel(song),
-                                                    song.sourceLabel,
-                                                    if (song.sizeBytes > 0) formatSize(song.sizeBytes) else null,
-                                                    song.uri.substringAfterLast('/').substringAfterLast('\\')
-                                                        .ifBlank { null }
-                                                ).joinToString(" · "),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(onClick = { dedupeVm.selectWorstQuality() }) { Text("按音质选差") }
-                        TextButton(onClick = { dedupeVm.selectAllNonKeepers() }) { Text("全选重复项") }
+                        TextButton(onClick = { dedupeVm.selectAllNonKeepers() }) { Text("全选") }
                         TextButton(onClick = { dedupeVm.clearSelection() }) { Text("清空") }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(
-                            onClick = { dedupeVm.removeSelectedFromLibrary() },
-                            enabled = selected.isNotEmpty() && !progress.running
-                        ) { Text("仅移出曲库") }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "已选 ${selectedSongs.size} 首待删除",
+                                "已选 ${selectedSongs.size} 首 · 可释放 ${formatSize(selectedBytes)}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                "将删除本地 / NAS / 飞牛 / WebDAV 上的源文件，不可恢复",
+                                "删的是本地 / NAS / 飞牛 / WebDAV 源文件，不可恢复",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
-                        Text(
-                            "可释放 ${formatSize(selectedBytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-
-                    // 最下面的确认按钮：真删源文件，点两次防误触
-                    Button(
-                        onClick = {
-                            if (!armed) {
-                                armed = true
-                            } else {
-                                armed = false
-                                vm.deleteSongsBatch(selectedSongs) { dedupeVm.refreshAfterDelete() }
-                            }
-                        },
-                        enabled = selected.isNotEmpty() && !progress.running,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (armed) "再点一次确认删除 ${selectedSongs.size} 首（不可恢复）"
-                            else "确定删除 ${selectedSongs.size} 首歌曲（源文件）",
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Button(
+                            onClick = { showDeletePage = true },
+                            enabled = selected.isNotEmpty() && !progress.running
+                        ) { Text("去删除") }
                     }
                 }
             }
@@ -525,8 +432,56 @@ fun DedupeScreen(
                             Text("不限定文件夹", style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        if (folderScope == null) Icon(Icons.Default.Check, contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        if (folderScope == null && sourceScope == "all") Icon(Icons.Default.Check,
+                            contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp))
+                    }
+                    // 本地 / 网络两大区域：一键只扫某一来源，可与下面的文件夹范围叠加。
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                dedupeVm.setSourceScope("local"); showFolderPicker = false
+                            }
+                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.LibraryMusic, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("本地音乐", style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold)
+                            Text("只扫描本机的 ${libraryComposition.first} 首歌曲",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (sourceScope == "local") Icon(Icons.Default.Check,
+                            contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp))
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                dedupeVm.setSourceScope("network"); showFolderPicker = false
+                            }
+                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Cloud, contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("网络音乐", style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold)
+                            Text("只扫描 NAS / 飞牛 / WebDAV / 在线音源的 ${libraryComposition.second} 首歌曲",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (sourceScope == "network") Icon(Icons.Default.Check,
+                            contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp))
                     }
                     Row(
                         Modifier
@@ -623,6 +578,105 @@ fun DedupeScreen(
                 TextButton(onClick = { deleteTarget = null }) { Text("取消") }
             }
         )
+    }
+    // 独立删除确认页：逐首核对清单 + 仅移出曲库 / 确定删除
+    if (showDeletePage) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showDeletePage = false }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回去重列表")
+                    }
+                    Text("确认删除", style = MaterialTheme.typography.titleLarge)
+                }
+                Text(
+                    "逐首核对要删除的歌曲。确认后删除本地 / NAS / 飞牛 / WebDAV 上的源文件，不可恢复。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+                if (wholeGroupSelected) {
+                    Text(
+                        "⚠ 有分组被整组选中，删除后这首歌的所有副本都会消失。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(selectedSongs, key = { it.id }) { song ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .padding(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    "${song.title} · ${song.artist.ifBlank { "未知歌手" }}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    listOfNotNull(
+                                        DedupeEngine.qualityLabel(song),
+                                        song.sourceLabel,
+                                        if (song.sizeBytes > 0) formatSize(song.sizeBytes) else null,
+                                        song.uri.substringAfterLast('/').substringAfterLast(92.toChar())
+                                            .ifBlank { null }
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { dedupeVm.removeSelectedFromLibrary(); showDeletePage = false },
+                        enabled = selected.isNotEmpty() && !progress.running,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("仅移出曲库") }
+                    Button(
+                        onClick = {
+                            if (!armed) {
+                                armed = true
+                            } else {
+                                armed = false
+                                showDeletePage = false
+                                vm.deleteSongsBatch(selectedSongs) { dedupeVm.refreshAfterDelete() }
+                            }
+                        },
+                        enabled = selected.isNotEmpty() && !progress.running,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            if (armed) "再点一次确认删除"
+                            else "确定删除 ${selectedSongs.size} 首（源文件）"
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -788,4 +842,6 @@ private fun DedupeGroupCard(
             }
         }
     }
+
+
 }

@@ -67,11 +67,23 @@ class DedupeViewModel(app: Application) : AndroidViewModel(app) {
     private val _folderScope = MutableStateFlow<String?>(prefs.getString("folder_scope", null))
     val folderScope: StateFlow<String?> = _folderScope.asStateFlow()
 
+    /** 来源范围：all = 本地+网络一起；local = 只本地；network = 只网络音源。 */
+    private val _sourceScope = MutableStateFlow(prefs.getString("source_scope", "all") ?: "all")
+    val sourceScope: StateFlow<String> = _sourceScope.asStateFlow()
+
+    /** 全曲库本地 / 网络数量，供扫描范围选择显示。 */
+    private val _libraryComposition = MutableStateFlow(0 to 0)
+    val libraryComposition: StateFlow<Pair<Int, Int>> = _libraryComposition.asStateFlow()
+
     private val _folderOptions = MutableStateFlow<List<FolderOption>>(emptyList())
     val folderOptions: StateFlow<List<FolderOption>> = _folderOptions.asStateFlow()
 
     private val _scopeSize = MutableStateFlow(0)
     val scopeSize: StateFlow<Int> = _scopeSize.asStateFlow()
+
+    /** 扫描范围内本地 / 网络歌曲数量，让用户确认是跨来源合并查重。 */
+    private val _scopeComposition = MutableStateFlow(0 to 0)
+    val scopeComposition: StateFlow<Pair<Int, Int>> = _scopeComposition.asStateFlow()
 
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val message: SharedFlow<String> = _message.asSharedFlow()
@@ -104,8 +116,18 @@ class DedupeViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             _folderOptions.value = buildFolderOptions(all)
-            val snapshot = folder?.let { f -> all.filter { folderKey(it) == f } } ?: all
+            val localCount = all.count { it.sourceType == com.nasmusic.player.core.SourceType.LOCAL }
+            _libraryComposition.value = localCount to (all.size - localCount)
+            // 先按来源范围（本地 / 网络 / 全部）筛，再叠加文件夹范围
+            val bySource = when (_sourceScope.value) {
+                "local" -> all.filter { it.sourceType == com.nasmusic.player.core.SourceType.LOCAL }
+                "network" -> all.filter { it.sourceType != com.nasmusic.player.core.SourceType.LOCAL }
+                else -> all
+            }
+            val snapshot = folder?.let { f -> bySource.filter { folderKey(it) == f } } ?: bySource
             _scopeSize.value = snapshot.size
+            _scopeComposition.value = snapshot.count { it.sourceType == com.nasmusic.player.core.SourceType.LOCAL } to
+                snapshot.count { it.sourceType != com.nasmusic.player.core.SourceType.LOCAL }
             songs = snapshot
             synchronized(lock) { pairs.clear() }
             _groups.value = emptyList()
@@ -189,6 +211,17 @@ class DedupeViewModel(app: Application) : AndroidViewModel(app) {
         stopFlag = true
         _progress.value = _progress.value.copy(running = false)
         start(folder)
+    }
+
+    /** 切换来源范围（全部 / 本地 / 网络）并立即重新分析。 */
+    fun setSourceScope(scope: String) {
+        val v = if (scope in setOf("local", "network")) scope else "all"
+        _sourceScope.value = v
+        prefs.edit().putString("source_scope", v).apply()
+        job?.cancel()
+        stopFlag = true
+        _progress.value = _progress.value.copy(running = false)
+        start(_folderScope.value)
     }
 
     /** 相似率下限即时生效：配对已按更宽的 ceiling 存着，只重新分组。 */

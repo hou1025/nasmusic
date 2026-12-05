@@ -40,7 +40,9 @@ data class PlaybackUiState(
     val maxVolume: Int = 15,
     val buffering: Boolean = false,
     val error: String? = null,
-    val queue: List<Song> = emptyList()
+    val queue: List<Song> = emptyList(),
+    /** 最近真正播放过的歌曲 id（最新在前），用于「最近播放」展示，与当前队列无关。 */
+    val recentSongIds: List<String> = emptyList()
 )
 
 /** UI 侧统一通过 MediaController 控制 Service 中的播放器，UI 状态由播放器事件驱动刷新。 */
@@ -50,6 +52,9 @@ class PlaybackController(
     private val nasCache: NasCacheManager
 ) {
     private val appContext = context.applicationContext
+    // 最近播放历史：与播放队列分开，切歌时按 id 记录，冷启动后仍保留。
+    private val historyPrefs = appContext.getSharedPreferences("nasmusic_recent", Context.MODE_PRIVATE)
+    private var recentSongIds: List<String> = emptyList()
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -71,6 +76,27 @@ class PlaybackController(
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+
+    init {
+        // 载入持久化最近播放历史；只保留 id，歌曲内容在 UI 侧按 id 从曲库映射。
+        recentSongIds = readRecentHistory()
+        _state.value = _state.value.copy(recentSongIds = recentSongIds)
+    }
+
+    private fun readRecentHistory(): List<String> {
+        val raw = historyPrefs.getString("ids", "") ?: ""
+        return if (raw.isBlank()) emptyList()
+        else raw.split(',').map { it.trim() }.filter { it.isNotBlank() }.take(30)
+    }
+
+    /** 切歌时记录：同曲去重并置顶，最多保留 30 首。 */
+    private fun rememberRecent(songId: String) {
+        val next = (listOf(songId) + recentSongIds.filterNot { it == songId }).distinct().take(30)
+        if (next == recentSongIds) return
+        recentSongIds = next
+        _state.value = _state.value.copy(recentSongIds = next)
+        historyPrefs.edit().putString("ids", next.joinToString(",")).apply()
+    }
 
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) = publish()
@@ -195,6 +221,8 @@ class PlaybackController(
             // 否则后到的旧查询会把 currentSong 覆盖成过期歌曲。
             if (controller?.currentMediaItem?.mediaId != id) return@launch
             _state.value = _state.value.copy(currentSong = song)
+            // 真正播放的曲目写入「最近播放」历史，与队列顺序无关
+            if (id != null && song != null) rememberRecent(id)
             publish()
         }
     }
@@ -302,8 +330,25 @@ class PlaybackController(
         }
     }
 
-    fun next() = withController { it.seekToNextMediaItem() }
-    fun previous() = withController { it.seekToPreviousMediaItem() }
+    /**
+     * 上一曲 / 下一曲：切歌后自动开始播放。
+     * Media3 的 seekToNext/PreviousMediaItem 只移动队列指针，暂停状态下不会自动 play，
+     * 表现为「点了没反应」——切了歌但是不响。这里显式 play()，并保留原播放状态：
+     * 当前正在播放则继续播放；暂停时点切歌也直接开始播放（符合大多数播放器的预期）。
+     */
+    fun next() = withController { c ->
+        clearError()
+        if (c.mediaItemCount > 1) c.seekToNextMediaItem()
+        c.play()
+        publish()
+    }
+
+    fun previous() = withController { c ->
+        clearError()
+        if (c.mediaItemCount > 1) c.seekToPreviousMediaItem()
+        c.play()
+        publish()
+    }
 
     fun seekTo(positionMs: Long) {
         val pos = positionMs.coerceAtLeast(0L)
