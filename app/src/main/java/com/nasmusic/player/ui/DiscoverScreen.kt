@@ -1181,30 +1181,29 @@ private fun DiscoverFeed(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 6.dp * scale, vertical = 4.dp * scale)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp * scale)) {
-            BannerCard(
-                title = "本地音乐",
-                subtitle = "${songs.count { it.sourceType == com.nasmusic.player.core.SourceType.LOCAL }} 首歌曲",
-                colors = listOf(Color(0xFFB9BEC7), Color(0xFF8E96A3)),
-                modifier = Modifier.weight(1f),
-                onClick = onOpenLocal,
-                scale = scale
-            )
-            BannerCard(
-                title = if (nasSourceCount > 0) "网络音乐源" else "连接飞牛 NAS",
-                subtitle = if (nasSourceCount > 0) "$nasSourceCount 个已连接" else "局域网 / FN ID / 域名",
-                colors = listOf(Color(0xFF233B6E), Color(0xFF111C38)),
-                modifier = Modifier.weight(1f),
-                onClick = onOpenSources,
-                scale = scale
-            )
-        }
-
-        Spacer(Modifier.height(16.dp * scale))
-        SectionTitle("快捷入口", scale = scale)
-        Spacer(Modifier.height(8.dp * scale))
-        // 四个快捷入口：竖屏/窄窗口两行两列，宽屏车机一行四列，避免文字被挤压
-        val quickCards = listOf<@Composable () -> Unit>(
+        // 「快捷入口」标题已取消：上方 2 张入口卡与下方 5 张快捷卡合并为
+        // 一组连续、同尺寸、同间距的卡片网格，视觉上是一个整体，不再分上下两块。
+        val allCards = listOf<@Composable () -> Unit>(
+            {
+                BannerCard(
+                    title = "本地音乐",
+                    subtitle = "${songs.count { it.sourceType == com.nasmusic.player.core.SourceType.LOCAL }} 首歌曲",
+                    colors = listOf(Color(0xFFB9BEC7), Color(0xFF8E96A3)),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenLocal,
+                    scale = scale
+                )
+            },
+            {
+                BannerCard(
+                    title = if (nasSourceCount > 0) "网络音乐源" else "连接飞牛 NAS",
+                    subtitle = if (nasSourceCount > 0) "$nasSourceCount 个已连接" else "局域网 / FN ID / 域名",
+                    colors = listOf(Color(0xFF233B6E), Color(0xFF111C38)),
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onOpenSources,
+                    scale = scale
+                )
+            },
             {
                 QuickCard("随机漫游", listOf(Color(0xFFA7ABB4), Color(0xFF8B9099)),
                     scale = scale, onClick = {
@@ -1243,19 +1242,17 @@ private fun DiscoverFeed(
                 )
             }
         )
-        // 与上方按键同尺寸的小卡片：窄屏两列，宽屏一行排开 5 张。
-        // 「音乐去重」是第 5 张，尺寸与图标和其余 4 张完全对齐，不再用整行长条。
+        // 7 张卡统一尺寸、统一间距、连续排布；窄屏两列，宽屏一行 5 张。
+        // 最后一行不足时补等宽占位，避免落单卡片被 weight(1f) 撑成整行长条。
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val quickPerRow = if (maxWidth >= 720.dp) 5 else 2
+            val perRow = if (maxWidth >= 720.dp) 5 else 2
             Column(verticalArrangement = Arrangement.spacedBy(12.dp * scale)) {
-                quickCards.chunked(quickPerRow).forEach { rowCards ->
+                allCards.chunked(perRow).forEach { rowCards ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp * scale)) {
                         rowCards.forEach { card ->
                             Box(Modifier.weight(1f)) { card() }
                         }
-                        // 最后一行不足时补等宽占位：否则落单的第 5 张「音乐去重」
-                        // 会被 weight(1f) 撑满整行，又变回长条，与上方卡片不对齐。
-                        repeat(quickPerRow - rowCards.size) {
+                        repeat(perRow - rowCards.size) {
                             Spacer(Modifier.weight(1f))
                         }
                     }
