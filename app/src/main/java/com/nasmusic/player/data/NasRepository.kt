@@ -40,6 +40,7 @@ class NasRepository(
     private class SharedBrowser(private val delegate: NasBrowser) : NasBrowser {
         override fun listDir(path: String): List<NasEntry> = delegate.listDir(path)
         override fun open(path: String): NasRandomAccess = delegate.open(path)
+        override fun delete(path: String): Boolean = delegate.delete(path)
         override fun close() = Unit
     }
 
@@ -133,6 +134,18 @@ class NasRepository(
         val shared = SharedBrowser(NasClients.create(source.toConfig()))
         browserCache[id] = CachedBrowser(fp, shared)
         return shared
+    }
+
+    /**
+     * 删除远程服务器上的源文件。仅 SMB / WebDAV 支持；飞牛/在线源返回 false。
+     * 删除成功后本曲索引一并移除，下次扫描也不会再出现。
+     */
+    suspend fun deleteRemote(song: com.nasmusic.player.core.Song): Boolean = withContext(Dispatchers.IO) {
+        val (sourceId, path) = parseNasUri(song.uri) ?: return@withContext false
+        val browser = browserFor(sourceId)
+        val ok = runCatching { browser.delete(path) }.getOrDefault(false)
+        if (ok) songDao.deleteByIds(listOf(song.id))
+        ok
     }
 
     /** 统一读取 LRC / 目录内文本文件：content://、file://、nas:// 三种来源。 */

@@ -4,6 +4,7 @@ package com.nasmusic.player.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.media.AudioManager
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -33,6 +34,10 @@ data class PlaybackUiState(
     val durationMs: Long = 0L,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val shuffle: Boolean = false,
+    // 系统媒体音量档位：播放器没有可靠的音量变化回调，由 250ms 心跳顺带读取，
+    // 这样用户按硬件音量键后 UI 也会同步，音量浮层与系统始终一致。
+    val volume: Int = 0,
+    val maxVolume: Int = 15,
     val buffering: Boolean = false,
     val error: String? = null,
     val queue: List<Song> = emptyList()
@@ -45,6 +50,8 @@ class PlaybackController(
     private val nasCache: NasCacheManager
 ) {
     private val appContext = context.applicationContext
+    private val audioManager =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sessionToken = SessionToken(
         appContext, ComponentName(appContext, PlaybackService::class.java)
@@ -147,11 +154,36 @@ class PlaybackController(
             } else duration,
             repeatMode = c?.repeatMode ?: Player.REPEAT_MODE_OFF,
             shuffle = c?.shuffleModeEnabled ?: false,
+            volume = currentVolume(),
+            maxVolume = maxVolume(),
             buffering = c?.playbackState == Player.STATE_BUFFERING
         )
         if (new == old) return
         _state.value = new
     }
+
+    private fun currentVolume(): Int = runCatching {
+        audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+    }.getOrDefault(0)
+
+    private fun maxVolume(): Int = runCatching {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    }.getOrDefault(15).coerceAtLeast(1)
+
+    /**
+     * 设定系统媒体音量档位（0..maxVolume）。不改播放器增益，用户按硬件音量键的结果
+     * 由 publish() 心跳读回，UI 与系统始终一致；不弹系统音量条，播放页自己的浮层有百分比反馈。
+     */
+    fun setVolume(index: Int) {
+        val target = index.coerceIn(0, maxVolume())
+        runCatching {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        }
+        publish()
+    }
+
+    /** 相对增减音量，供音量浮层的 +/- 按钮使用。 */
+    fun adjustVolume(delta: Int) = setVolume(currentVolume() + delta)
 
     private fun refreshCurrentSong() {
         val id = controller?.currentMediaItem?.mediaId
@@ -299,6 +331,39 @@ class PlaybackController(
     fun toggleShuffle() {
         withController { c ->
             c.shuffleModeEnabled = !c.shuffleModeEnabled
+            publish()
+        }
+    }
+
+    /**
+     * 单个「播放模式」键轮换：顺序播放 → 单曲循环 → 列表循环 → 顺序播放 …
+     * 随机键已按需求取消；若此前处于随机态，先退出随机再进入单曲循环，避免出现无入口的隐藏状态。
+     */
+    fun cyclePlayMode() {
+        withController { c ->
+            if (c.shuffleModeEnabled) {
+                c.shuffleModeEnabled = false
+                c.repeatMode = Player.REPEAT_MODE_ONE
+            } else {
+                c.repeatMode = when (c.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+                    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
+                    else -> Player.REPEAT_MODE_OFF
+                }
+            }
+            publish()
+        }
+    }
+
+    /**
+     * 一次性设定「播放模式」（顺序 / 列表循环 / 单曲循环 / 随机）。
+     * 播放模式菜单里直接点选某一项时用这个，避免循环切换要点好几次；
+     * 两个字段一起设，保证「单曲循环」不会和「随机」同时生效造成语义冲突。
+     */
+    fun setPlayMode(repeatMode: Int, shuffle: Boolean) {
+        withController { c ->
+            c.repeatMode = repeatMode
+            c.shuffleModeEnabled = shuffle
             publish()
         }
     }

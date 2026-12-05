@@ -141,6 +141,29 @@ class MusicRepository(
         ids.size
     }
 
+    /**
+     * 删除本地歌曲：先从 MediaStore 删除真实文件，再从本应用索引移除。
+     * 仅接受本地 content:// 音频 URI；网络曲目与 SAF 授权目录不在此列。
+     * @return 是否成功删除了磁盘文件
+     */
+    suspend fun deleteLocalSong(song: Song): Boolean = withContext(Dispatchers.IO) {
+        if (song.sourceType != com.nasmusic.player.core.SourceType.LOCAL) return@withContext false
+        val uri = runCatching { android.net.Uri.parse(song.uri) }.getOrNull()
+            ?: return@withContext false
+        if (uri.scheme != "content" ||
+            !uri.toString().startsWith(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.toString())
+        ) return@withContext false
+        // Android 10+ 系统可能把文件移入回收站，deleted 仍 > 0，属正常
+        val deleted = runCatching { resolver.delete(uri, null, null) }.getOrDefault(0)
+        if (deleted > 0) dao.deleteByIds(listOf(song.id))
+        deleted > 0
+    }
+
+    /** 仅从本应用索引移除（系统已删除真实文件时用）。 */
+    suspend fun removeFromIndex(songId: String) = withContext(Dispatchers.IO) {
+        dao.deleteByIds(listOf(songId))
+    }
+
     /** 排除某个文件夹时，把该文件夹（含子目录）下的歌曲从索引中删除。 */
     suspend fun deleteFolder(folder: String): Int = withContext(Dispatchers.IO) {
         val filter = settings.snapshot().libraryFilter()

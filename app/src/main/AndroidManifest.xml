@@ -15,6 +15,10 @@
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- Android 12 及以下删除本地音乐文件需要写权限；13+ 通过 MediaStore + READ_MEDIA_AUDIO 即可 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <!-- 后台播放与通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

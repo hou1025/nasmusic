@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
@@ -52,8 +53,16 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +85,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -88,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.nasmusic.player.core.Playlist
 import com.nasmusic.player.core.Song
@@ -103,12 +114,16 @@ private val DiscoverInk = Color(0xFF23252B)
 /** 车机双栏右栏里可内嵌的二级页面：保持在发现页内，左侧播放卡片不随导航消失。 */
 private sealed interface RightPane {
     data object None : RightPane
+    // 搜索内嵌在右栏：左侧播放卡片常驻，不随导航消失
+    data object Search : RightPane
     data class FnosLogin(val sourceId: String) : RightPane
     data class OnlineLogin(val sourceId: String) : RightPane
     data class NasBrowser(val sourceId: String, val path: String) : RightPane
     data class Playlist(val playlistId: String) : RightPane
     data object Settings : RightPane
     data object SoundEffect : RightPane
+    /** 音乐去重：横屏车机内嵌右栏，左侧播放卡片常驻。 */
+    data object Dedupe : RightPane
 }
 
 /**
@@ -123,7 +138,10 @@ fun DiscoverScreen(
     // 横屏下从播放页/设置页点「音效」进入时，右栏直接落在音效页，左侧播放卡片常驻；
     // soundExit 为音效页的返回动作（一般为返回上一路由）。默认行为与发现页快捷入口一致。
     startInSound: Boolean = false,
-    soundExit: (() -> Unit)? = null
+    soundExit: (() -> Unit)? = null,
+    // 横屏下从播放页「更多 → 音乐去重」进入时，右栏直接落在去重页，左侧播放卡片常驻。
+    startInDedupe: Boolean = false,
+    dedupeExit: (() -> Unit)? = null
 ) {
     val state by playerVm.state.collectAsStateWithLifecycle()
     val coverOverrides by playerVm.coverOverrides.collectAsStateWithLifecycle()
@@ -139,11 +157,19 @@ fun DiscoverScreen(
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     val nasSources by vm.nasSources.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { vm.refreshNasConnections() }
+    // 搜索词提升到发现页：搜索作为右栏二级页面，输入即在这里过滤
+    val query by vm.query.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(0) }
     // 右栏二级页面（FN 登录 / NAS 浏览 / 歌单详情）内嵌在发现页里，左侧播放卡片常驻不受影响。
     // startInSound=true 时（横屏独立音效入口）初始就落在音效页，同样保留左侧播放卡片。
     var rightPane by remember {
-        mutableStateOf<RightPane>(if (startInSound) RightPane.SoundEffect else RightPane.None)
+        mutableStateOf<RightPane>(
+            when {
+                startInDedupe -> RightPane.Dedupe
+                startInSound -> RightPane.SoundEffect
+                else -> RightPane.None
+            }
+        )
     }
 
     // 分屏后窗口可能只有半屏甚至 1/3 屏：按「窗口」尺寸整体缩小第一张图的双栏，
@@ -154,11 +180,13 @@ fun DiscoverScreen(
         val artwork = state.currentSong?.let { coverOverrides[it.id] ?: it.artworkUri }
         // 点顶部标签时先退出二级页面，保证右侧切标签总能回到对应主内容
         val onTab: (Int) -> Unit = { tab = it; rightPane = RightPane.None }
+        // 不再 nav.navigate("library")：那会把整个 NavHost 切成单页，
+        // 左侧播放卡片消失、搜索结果又铺满全屏。改为右栏内嵌搜索页。
         val onSearch = {
             vm.setQuery("")
-            nav.navigate("library") { launchSingleTop = true }
+            rightPane = RightPane.Search
         }
-        val backToTabs = { rightPane = RightPane.None }
+        val backToTabs = { rightPane = RightPane.None; vm.setQuery("") }
         val tabs: @Composable ColumnScope.() -> Unit = {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (val pane = rightPane) {
@@ -190,11 +218,36 @@ fun DiscoverScreen(
                         playlistId = pane.playlistId,
                         onBack = backToTabs
                     )
+                    RightPane.Search -> {
+                        // 搜索只在右栏内展开，左侧 NowPlayingPane 始终不动；
+                        // 返回按钮与切标签都回到原标签页，并清空关键词。
+                        Column(Modifier.fillMaxSize()) {
+                            SimpleTopBar(title = "搜索", onBack = backToTabs)
+                            AppSearchBar(
+                                query = query,
+                                onQueryChange = { vm.setQuery(it) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp * uiScale, vertical = 8.dp * uiScale)
+                            )
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                if (query.isBlank()) {
+                                    EmptyState("输入歌名、歌手或专辑搜索")
+                                } else {
+                                    SearchResultsPanel(vm, playerVm, onPicked = backToTabs)
+                                }
+                            }
+                        }
+                    }
                     RightPane.Settings -> {
                         Column(Modifier.fillMaxSize()) {
                             SimpleTopBar(title = "设置", onBack = backToTabs)
                             Box(Modifier.weight(1f).fillMaxWidth()) {
-                                SettingsScreen(vm, playerVm, nav)
+                                // 设置里的音效入口也内嵌右栏，避免跳到整页让左侧播放卡片消失
+                                SettingsScreen(
+                                    vm, playerVm, nav,
+                                    onOpenSound = { rightPane = RightPane.SoundEffect }
+                                )
                             }
                         }
                     }
@@ -205,6 +258,20 @@ fun DiscoverScreen(
                             SimpleTopBar(title = "音效设置", onBack = exitSound)
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 SoundEffectScreen(vm, exitSound, embedded = true)
+                            }
+                        }
+                    }
+                    RightPane.Dedupe -> {
+                        // 音乐去重：独立入口（横屏）返回退出到上一路由，发现页入口则回到标签页。
+                        val exitDedupe = dedupeExit ?: backToTabs
+                        Column(Modifier.fillMaxSize()) {
+                            SimpleTopBar(title = "音乐去重", onBack = exitDedupe)
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                DedupeScreen(
+                                    vm = vm,
+                                    playerVm = playerVm,
+                                    embedded = true
+                                )
                             }
                         }
                     }
@@ -220,6 +287,7 @@ fun DiscoverScreen(
                             onOpenSources = { tab = 2 },
                             onOpenPlaylist = { id -> rightPane = RightPane.Playlist(id) },
                             onOpenSound = { rightPane = RightPane.SoundEffect },
+                            onOpenDedupe = { rightPane = RightPane.Dedupe },
                             scale = uiScale
                         )
                         1 -> LibraryScreen(vm, playerVm, nav)
@@ -381,19 +449,39 @@ private fun NowPlayingPane(
                 Modifier.fillMaxSize().padding(sp(16.dp)),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // 上部内容占据剩余空间并居中；缩放已按「扣除按钮预留」计算，
-                // 因此即便横屏窗口很矮，这部分也不会把下面的按钮挤出卡片。
+                // 上部内容贴顶对齐：标题与黑胶紧靠卡片顶部，进度条/时间紧贴播控按钮。
+                // 中间的弹性空白用 weight Spacer 放在歌词与歌名之间，两头都不留白。
+                // 缩放已按「扣除按钮预留」计算，矮窗口也不会把按钮挤出卡片。
                 Column(
                     Modifier.weight(1f).fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    verticalArrangement = Arrangement.Top
                 ) {
-                    Text(
-                        "正在播放",
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp * scale),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = sp(6.dp))
-                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = sp(6.dp)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "正在播放",
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp * scale),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { song?.let { playerVm.toggleFavorite(it) } },
+                            enabled = song != null,
+                            modifier = Modifier.size(sp(30.dp))
+                        ) {
+                            Icon(
+                                if (song?.isFavorite == true) Icons.Default.Favorite
+                                else Icons.Default.FavoriteBorder,
+                                contentDescription = "收藏",
+                                tint = if (song?.isFavorite == true) DiscoverRed
+                                else DiscoverInk.copy(alpha = 0.7f),
+                                modifier = Modifier.size(sp(18.dp))
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(sp(4.dp)))
 
                     VinylDisc(artwork = artwork, song = song, discSize = sp(138.dp), playing = state.isPlaying)
@@ -402,7 +490,8 @@ private fun NowPlayingPane(
                     // 黑胶下方的三行滚动歌词（上一句 / 当前句 / 下一句），随播放进度切换并带动画
                     DiscLyrics(lyrics = lyrics, positionMs = state.positionMs, scale = lyricScale)
 
-                    Spacer(Modifier.height(sp(6.dp)))
+                    // 弹性空白落在这里：顶部贴标题、底部贴进度条，中间自然过渡
+                    Spacer(Modifier.weight(1f).height(sp(2.dp)))
                     Text(
                         song?.title ?: "暂无播放歌曲",
                         style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp * scale),
@@ -419,7 +508,7 @@ private fun NowPlayingPane(
                         maxLines = 1
                     )
 
-                    Spacer(Modifier.height(sp(10.dp)))
+                    Spacer(Modifier.height(sp(6.dp)))
                     Slider(
                         value = position,
                         onValueChange = { playerVm.seekTo(it.toLong()) },
@@ -441,49 +530,179 @@ private fun NowPlayingPane(
                     }
                 }
 
-                // 底部播控按钮：作为 Column 最后一项固定高度，永远留在卡片底部
-                Spacer(Modifier.height(sp(6.dp)))
+                // 底部播控：5 键 —— 播放模式轮换 / 上一首 / 播放 / 下一首 / 音量。
+                // 横屏左栏很窄，按键按 scale 收紧；除主播放键保留进度环外全部是无圆底极简图标。
                 val playProgress = (position / duration).coerceIn(0f, 1f)
+                val keySize = sp(34.dp)
+                val iconSize = sp(20.dp)
+                val dim = DiscoverInk.copy(alpha = 0.78f)
+                val discModeLabel = when {
+                    state.shuffle -> "随机播放"
+                    state.repeatMode == Player.REPEAT_MODE_ONE -> "单曲循环"
+                    state.repeatMode == Player.REPEAT_MODE_ALL -> "列表循环"
+                    else -> "顺序播放"
+                }
+                Text(
+                    discModeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp * scale),
+                    color = DiscoverInk.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(bottom = sp(2.dp))
+                )
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    DiscCircleButton(
-                        onClick = { song?.let { playerVm.toggleFavorite(it) } },
-                        size = sp(48.dp),
-                        active = song?.isFavorite == true,
-                        enabled = song != null,
-                        scale = scale
-                    ) {
-                        Icon(
-                            if (song?.isFavorite == true) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "收藏",
-                            tint = if (song?.isFavorite == true) DiscoverRed else DiscoverInk.copy(alpha = 0.75f),
-                            modifier = Modifier.size(sp(26.dp))
-                        )
-                    }
+                    DiscModeKey(
+                        icon = when {
+                            state.shuffle -> Icons.Default.Shuffle
+                            state.repeatMode == Player.REPEAT_MODE_ONE -> Icons.Default.RepeatOne
+                            else -> Icons.Default.Repeat
+                        },
+                        label = discModeLabel,
+                        active = state.shuffle || state.repeatMode != Player.REPEAT_MODE_OFF,
+                        size = keySize, iconSize = iconSize, foreground = dim
+                    ) { playerVm.cyclePlayMode() }
+                    DiscIconKey(
+                        icon = Icons.Default.SkipPrevious,
+                        label = "上一首",
+                        size = keySize, iconSize = iconSize,
+                        foreground = DiscoverInk, enabled = song != null
+                    ) { playerVm.previous() }
                     DiscCircleButton(
                         onClick = { playerVm.playPause() },
-                        size = sp(64.dp),
+                        size = sp(46.dp),
                         filled = true,
                         playing = state.isPlaying,
                         progress = playProgress,
                         scale = scale
                     ) {
-                        DiscPlayPauseGlyph(playing = state.isPlaying, size = sp(34.dp), color = DiscoverInk)
+                        DiscPlayPauseGlyph(playing = state.isPlaying, size = sp(24.dp), color = DiscoverInk)
                     }
-                    DiscCircleButton(
-                        onClick = { playerVm.next() },
-                        size = sp(48.dp),
-                        enabled = song != null,
-                        scale = scale
+                    DiscIconKey(
+                        icon = Icons.Default.SkipNext,
+                        label = "下一首",
+                        size = keySize, iconSize = iconSize,
+                        foreground = DiscoverInk, enabled = song != null
+                    ) { playerVm.next() }
+                    DiscVolumeKey(
+                        volume = state.volume, maxVolume = state.maxVolume,
+                        playerVm = playerVm,
+                        size = keySize, iconSize = iconSize, foreground = dim
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 横屏播放卡片的紧凑图标键：无圆形背景，只有图标与点击水波纹。
+ * 与竖屏播放页 7 键语义一致，尺寸随左栏宽度缩放，专门解决窄栏塞不下的问题。
+ */
+@Composable
+private fun DiscIconKey(
+    icon: ImageVector,
+    label: String,
+    size: Dp,
+    iconSize: Dp,
+    foreground: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(size)) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (enabled) foreground else foreground.copy(alpha = 0.35f),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/** 播放模式键：列表循环 / 单曲循环 / 随机，点一下切换、再点回顺序播放，选中变红。 */
+@Composable
+private fun DiscModeKey(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    size: Dp,
+    iconSize: Dp,
+    foreground: Color,
+    onClick: () -> Unit
+) {
+    IconButton(onClick = onClick, modifier = Modifier.size(size)) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (active) DiscoverRed else foreground,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+/** 音量键：点开音量条，读写系统 STREAM_MUSIC，与竖屏音量键同一套 API。 */
+@Composable
+private fun DiscVolumeKey(
+    volume: Int,
+    maxVolume: Int,
+    playerVm: PlayerViewModel,
+    size: Dp,
+    iconSize: Dp,
+    foreground: Color
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val max = maxVolume.coerceAtLeast(1)
+    val muted = volume <= 0
+    val percent = (volume * 100f / max).toInt().coerceIn(0, 100)
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(size)) {
+            Icon(
+                if (muted) Icons.AutoMirrored.Filled.VolumeOff
+                else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = "音量",
+                tint = foreground,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Column(
+                Modifier
+                    .width(240.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    "音量 $percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurface.copy(alpha = 0.72f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { playerVm.adjustVolume(-1) },
+                        modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
-                            Icons.Default.SkipNext,
-                            contentDescription = "下一首",
-                            tint = DiscoverInk.copy(alpha = 0.85f),
-                            modifier = Modifier.size(sp(28.dp))
+                            Icons.AutoMirrored.Filled.VolumeDown,
+                            contentDescription = "减小音量",
+                            tint = scheme.onSurface.copy(alpha = 0.8f)
+                        )
+                    }
+                    Slider(
+                        value = volume.toFloat().coerceIn(0f, max.toFloat()),
+                        onValueChange = { playerVm.setVolume((it + 0.5f).toInt()) },
+                        valueRange = 0f..max.toFloat(),
+                        steps = (max - 1).coerceAtLeast(0),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { playerVm.adjustVolume(1) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "增大音量",
+                            tint = scheme.onSurface.copy(alpha = 0.8f)
                         )
                     }
                 }
@@ -782,7 +1001,7 @@ private fun VinylDisc(
             }
             Box(
                 Modifier
-                    .size(discSize * 0.60f)
+                    .size(discSize * 0.76f)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
@@ -792,14 +1011,14 @@ private fun VinylDisc(
                         model = artwork,
                         contentDescription = song?.title ?: "封面",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(discSize * 0.60f).clip(CircleShape)
+                        modifier = Modifier.size(discSize * 0.76f).clip(CircleShape)
                     )
                 } else {
                     Icon(
                         Icons.Default.MusicNote,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(discSize * 0.26f)
+                        modifier = Modifier.size(discSize * 0.30f)
                     )
                 }
             }
@@ -874,19 +1093,10 @@ private fun DiscLyrics(
     val nextText = if (current >= 0) lines.getOrNull(current + 1)?.text.orEmpty()
     else lines.firstOrNull()?.text.orEmpty()
 
-    // 当前句的呼吸动画：一直在跑，暂停时由 alpha 压低，视觉上更柔和
-    val infinite = rememberInfiniteTransition()
-    val breathe by infinite.animateFloat(
-        0f, 1f,
-        infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse)
-    )
-    val activeScale by animateFloatAsState(
-        1f + 0.03f * breathe,
-        spring(dampingRatio = 0.6f, stiffness = 320f)
-    )
-
-    // 行高随歌词缩放同步放大，保证加大字号后三行仍完整不裁切
-    val rowHeight = 24.dp * scale
+    // 字号固定不缩放：持续的呼吸缩放会让文字一直在跳，长时间看很伤眼。
+    // 当前句只靠颜色和字重区分，静态字号看着稳。
+    // 行高留足：当前句 18sp，行高偏小会裁掉字体上下缘。
+    val rowHeight = 30.dp * scale
     Column(
         modifier.fillMaxWidth().height(rowHeight * 3),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -906,8 +1116,7 @@ private fun DiscLyrics(
             scale = scale,
             height = rowHeight,
             fontSize = 18f.sp,
-            color = DiscoverRed,
-            animatedScale = activeScale
+            color = DiscoverRed
         )
         LyricRow(
             text = nextText,
@@ -928,13 +1137,8 @@ private fun LyricRow(
     scale: Float,
     height: Dp,
     fontSize: androidx.compose.ui.unit.TextUnit,
-    color: Color,
-    animatedScale: Float = 1f
+    color: Color
 ) {
-    val rowScale by animateFloatAsState(
-        if (active) animatedScale else 1f,
-        spring(dampingRatio = 0.6f, stiffness = 320f)
-    )
     val textColor by animateColorAsState(color, tween(320))
     Box(
         Modifier
@@ -950,12 +1154,7 @@ private fun LyricRow(
                 color = textColor,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        scaleX = rowScale
-                        scaleY = rowScale
-                    }
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -973,6 +1172,7 @@ private fun DiscoverFeed(
     onOpenSources: () -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onOpenSound: () -> Unit,
+    onOpenDedupe: () -> Unit = {},
     scale: Float = 1f
 ) {
     Column(
@@ -1032,15 +1232,32 @@ private fun DiscoverFeed(
                     icon = Icons.Default.GraphicEq,
                     onClick = onOpenSound
                 )
+            },
+            {
+                QuickCard(
+                    "音乐去重",
+                    listOf(Color(0xFF2F6B5B), Color(0xFF17463B)),
+                    scale = scale,
+                    icon = Icons.Default.CleaningServices,
+                    onClick = onOpenDedupe
+                )
             }
         )
-        // 与上方本地音乐/网络音乐源按键同尺寸：固定两列，4 张卡片分两排，每个占一半宽
-        val quickPerRow = 2
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp * scale)) {
-            quickCards.chunked(quickPerRow).forEach { rowCards ->
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp * scale)) {
-                    rowCards.forEach { card ->
-                        Box(Modifier.weight(1f)) { card() }
+        // 与上方按键同尺寸的小卡片：窄屏两列，宽屏一行排开 5 张。
+        // 「音乐去重」是第 5 张，尺寸与图标和其余 4 张完全对齐，不再用整行长条。
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val quickPerRow = if (maxWidth >= 720.dp) 5 else 2
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp * scale)) {
+                quickCards.chunked(quickPerRow).forEach { rowCards ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp * scale)) {
+                        rowCards.forEach { card ->
+                            Box(Modifier.weight(1f)) { card() }
+                        }
+                        // 最后一行不足时补等宽占位：否则落单的第 5 张「音乐去重」
+                        // 会被 weight(1f) 撑满整行，又变回长条，与上方卡片不对齐。
+                        repeat(quickPerRow - rowCards.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }

@@ -116,9 +116,59 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val message: SharedFlow<String> = _message.asSharedFlow()
 
+    /**
+     * 本地文件删除请求：Android 11+ 必须用 MediaStore.createDeleteRequest 弹系统确认框，
+     * 才能删除「其他应用创建的媒体文件」。UI 层用 IntentSender launcher 承接。
+     * Pair<IntentSender, songIds> —— 批量删除时一次系统确认框可删多个文件。
+     */
+    private val _pendingDelete = MutableSharedFlow<Pair<android.content.IntentSender, List<String>>>(extraBufferCapacity = 1)
+    val pendingDelete: SharedFlow<Pair<android.content.IntentSender, List<String>>> = _pendingDelete.asSharedFlow()
+
     private var scanJob: Job? = null
 
+    // 扫描入库后的歌词/封面预下载：与扫描任务独立，扫描完成才启动，
+    // 重新扫描/清理缓存时可取消。避让播放：缓冲不足时暂停下载。
+    private var prefetchJob: Job? = null
+    private val _prefetch = MutableStateFlow<Pair<Int, Int>?>(null)
+    /** 预下载进度 (已完成, 总数)；null 表示当前没有预下载任务。 */
+    val prefetch: StateFlow<Pair<Int, Int>?> = _prefetch.asStateFlow()
+
     init { refreshPermissions() }
+
+    /**
+     * 扫描完成后批量补齐缺失的歌词/封面。
+     * 遵循用户的自动下载开关；进度通过 prefetch 暴露；给播放让路（缓冲 < 8 秒暂停）。
+     */
+    private fun kickoffMetadataPrefetch() {
+        val settings = settingsState.value
+        if (!settings.autoDownloadLyrics && !settings.autoDownloadCover) return
+        prefetchJob?.cancel()
+        _prefetch.value = 0 to 0
+        prefetchJob = viewModelScope.launch {
+            val prefetcher = container.newMetadataPrefetcher(viewModelScope) { done, total ->
+                _prefetch.value = if (total == 0) null else done to total
+            }
+            prefetcher.start(
+                enableLyrics = settings.autoDownloadLyrics,
+                enableCover = settings.autoDownloadCover,
+                shouldYield = {
+                    val st = player.state.value
+                    // 没在播放，或正在播本地曲目：无需让路；
+                    // 正在播网络曲目且处于缓冲中：暂停预下载，把带宽留给音频
+                    !st.isPlaying || st.currentSong?.isNas != true || !st.buffering
+                }
+                // 预下载写的是数据库；当前播放曲目若正好被补齐，切歌/重新进入时
+                // loadExtras 会重新读库拿到最新 URI，无需跨 ViewModel 主动刷新
+            )
+        }
+    }
+
+    fun cancelPrefetch() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        _prefetch.value = null
+        emit("已停止后台下载")
+    }
 
     fun refreshPermissions() {
         _permissionGranted.value = ContextCompat.checkSelfPermission(
@@ -140,6 +190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val count = runCatching { container.musicRepository.scanLocal() }
                 .getOrElse { emit("扫描失败：${friendlyError(it)}"); return@launch }
             emit("扫描完成，共 $count 首本地歌曲")
+            kickoffMetadataPrefetch()
         }
     }
 
@@ -148,6 +199,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val count = runCatching { container.musicRepository.scanFolder(treeUri) }
                 .getOrElse { emit("添加失败：${friendlyError(it)}"); return@launch }
             emit("已从文件夹导入 $count 首歌曲")
+            kickoffMetadataPrefetch()
         }
     }
 
@@ -378,6 +430,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             _scan.value = ScanProgress(message = "扫描完成，共 $count 首")
             emit("${source.name} 扫描完成，共 $count 首")
+            kickoffMetadataPrefetch()
         }
     }
 
@@ -499,6 +552,164 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val count = runCatching { container.musicRepository.scanLocal() }
                 .getOrElse { emit("扫描失败：${friendlyError(it)}"); return@launch }
             emit("重新扫描完成，共 $count 首本地歌曲")
+        }
+    }
+
+    /**
+     * 删除本地音乐文件（MediaStore 真实文件 + 曲库索引）。
+     * 若删的是正在播放的曲目，先切到下一首再删，避免播放中断。
+     */
+    fun deleteLocalSong(song: Song, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            if (player.state.value.currentSong?.id == song.id) player.next()
+            // Android 11+：直接 resolver.delete 删不了「别的应用创建的媒体文件」（返回 0），
+            // 必须走系统确认框授权。系统删完文件后，由 onDeleteConfirmed 清本应用索引。
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val uri = runCatching { android.net.Uri.parse(song.uri) }.getOrNull()
+                if (uri != null && uri.scheme == "content") {
+                    val sender = runCatching {
+                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(uri))
+                            .intentSender
+                    }.getOrNull()
+                    if (sender != null) {
+                        _pendingDelete.emit(sender to listOf(song.id))
+                        return@launch
+                    }
+                }
+                emit("删除失败：无法获取系统删除授权")
+            } else {
+                // Android 10 及以下：WRITE_EXTERNAL_STORAGE 可直接删
+                val deleted = runCatching { container.musicRepository.deleteLocalSong(song) }
+                    .getOrDefault(false)
+                if (deleted) {
+                    emit("已删除本地文件：${song.title}")
+                    kickoffMetadataPrefetch()
+                } else {
+                    emit("删除失败：该文件不存在或没有删除权限")
+                }
+                onResult(deleted)
+            }
+        }
+    }
+
+    /** 系统删除确认框返回后调用：confirmed=true 时批量清理本应用索引。 */
+    fun onDeleteConfirmed(songIds: List<String>, confirmed: Boolean) {
+        if (!confirmed) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                songIds.forEach { container.musicRepository.removeFromIndex(it) }
+            }
+            emit(if (songIds.size > 1) "已删除 ${songIds.size} 首本地文件" else "已删除本地文件")
+            kickoffMetadataPrefetch()
+        }
+    }
+
+    /**
+     * 批量「真删源文件」—— 音乐去重的删除动作。
+     *
+     * 本地文件：Android 11+ 用 MediaStore.createDeleteRequest 一次系统确认框删多个，
+     *           确认后由 onDeleteConfirmed 清索引；Android 10 及以下直接删并清索引。
+     * 网络源（SMB / WebDAV / 飞牛）：直接删除服务器上的源文件，再清本应用索引。
+     * 在线音源：服务器文件不属于本 APP，跳过并提示。
+     * 注意：这是不可逆操作，调用方（去重页）必须先在底部确认按钮上做二次确认。
+     */
+    fun deleteSongsBatch(songs: List<Song>, onResult: (Int) -> Unit = {}) {
+        if (songs.isEmpty()) { onResult(0); return }
+        viewModelScope.launch {
+            val currentId = player.state.value.currentSong?.id
+            if (currentId != null && songs.any { it.id == currentId }) player.next()
+
+            val local = songs.filter { it.sourceType == SourceType.LOCAL }
+            val remote = songs.filter {
+                it.sourceType == SourceType.SMB || it.sourceType == SourceType.WEBDAV ||
+                    it.sourceType == SourceType.FNOS
+            }
+            val skipped = songs.count { it.sourceType == SourceType.ONLINE }
+            var submitted = 0
+
+            if (local.isNotEmpty()) {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val pairs = local.mapNotNull { song ->
+                        val u = runCatching { Uri.parse(song.uri) }.getOrNull()
+                        if (u != null && u.scheme == "content") u to song.id else null
+                    }
+                    val uris = pairs.map { it.first }
+                    val sender = if (uris.isEmpty()) null else runCatching {
+                        android.provider.MediaStore.createDeleteRequest(
+                            context.contentResolver, uris
+                        ).intentSender
+                    }.getOrNull()
+                    if (sender != null) {
+                        _pendingDelete.emit(sender to pairs.map { it.second })
+                        submitted += pairs.size
+                    } else {
+                        emit("本地文件删除失败：无法获取系统删除授权")
+                    }
+                    // 非 MediaStore content:// 的本地条目，走仓库直删兜底
+                    local.filter { song -> pairs.none { it.second == song.id } }.forEach { song ->
+                        val ok = runCatching { container.musicRepository.deleteLocalSong(song) }
+                            .getOrDefault(false)
+                        if (ok) submitted++
+                    }
+                } else {
+                    local.forEach { song ->
+                        val ok = runCatching { container.musicRepository.deleteLocalSong(song) }
+                            .getOrDefault(false)
+                        if (ok) submitted++
+                    }
+                }
+            }
+
+            remote.forEach { song ->
+                val ok = runCatching { container.nasRepository.deleteRemote(song) }.getOrDefault(false)
+                if (ok) {
+                    submitted++
+                    withContext(Dispatchers.IO) { container.musicRepository.removeFromIndex(song.id) }
+                }
+            }
+
+            val tail = if (skipped > 0) "，${skipped} 首在线音源不能删服务器文件已跳过" else ""
+            if (submitted > 0 || skipped > 0) emit("已提交删除 $submitted 首源文件$tail")
+            else emit("删除失败：该音源不支持删除，或无权限")
+            kickoffMetadataPrefetch()
+            onResult(submitted)
+        }
+    }
+
+    /**
+     * 删除网络歌曲在本机的缓存（音频/歌词/封面），不动服务器上的源文件。
+     * 正在播放的曲目若用着缓存，先切下一首再删，避免播到一半断掉。
+     */
+    /**
+     * 删除网络源服务器上的源文件（仅 SMB/WebDAV 支持，飞牛不支持）。
+     * 不可恢复，调用方必须先二次确认。
+     */
+    fun deleteRemoteSong(song: Song, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            if (player.state.value.currentSong?.id == song.id) player.next()
+            val ok = runCatching { container.nasRepository.deleteRemote(song) }.getOrDefault(false)
+            if (ok) {
+                emit("已从服务器删除：${song.title}")
+                kickoffMetadataPrefetch()
+            } else {
+                emit("删除失败：该音源不支持删除，或无权限")
+            }
+            onResult(ok)
+        }
+    }
+
+    fun clearCachedSong(song: Song) {
+        viewModelScope.launch {
+            if (player.state.value.currentSong?.id == song.id) player.next()
+            withContext(Dispatchers.IO) {
+                container.nasCache.remove(song.id)
+                container.lyricsStore.delete(song.id)
+                container.coverFetcher.forget(song.id)
+                container.musicRepository.setLyricsUri(song.id, null)
+                container.musicRepository.setArtworkUri(song.id, null)
+                container.playbackController.refreshQueueUris()
+            }
+            emit("已删除「${song.title}」在本机的缓存，服务器文件未改动")
         }
     }
 
@@ -637,6 +848,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val coverInFlight = mutableSetOf<String>()
 
     private var sleepJob: Job? = null
+    // 网络曲目切歌时延后加载的附加信息任务（歌词/封面/标签），新切歌时取消上一首的
+    private var extrasJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -646,10 +859,21 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                 _lyricsVersion
             ) { song, offset, _ -> song to offset }
                 .collect { (song, offset) ->
-                    // 封面下载先异步启动，与本地歌词/标签读取并行，不拖慢首屏
-                    maybeFetchCover(song)
+                    // 歌词/封面即时加载：本地歌词文件与已缓存封面都是磁盘读取，不抢带宽，
+                    // 必须立刻显示，否则切歌后歌词/封面要等好几秒才出现。
                     loadExtras(song, offset)
-                    maybeAutoFetch(song)
+                    // 网络曲目的在线匹配（搜索/下载）才延后，给音频首块让路；本地曲目即时。
+                    extrasJob?.cancel()
+                    if (song?.isNas == true) {
+                        extrasJob = viewModelScope.launch {
+                            delay(600)
+                            maybeFetchCover(song)
+                            maybeAutoFetch(song)
+                        }
+                    } else {
+                        maybeFetchCover(song)
+                        maybeAutoFetch(song)
+                    }
                 }
         }
     }
@@ -662,7 +886,9 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
         // 重新取一次索引，确保刚下载的 lyricsUri 立即生效
         val current = container.musicRepository.getById(song.id) ?: song
-        val tags = runCatching { readTags(current) }.getOrNull()
+        // 网络曲目不读内嵌标签（那要发 Range 请求抢带宽、拖慢切歌），
+        // 只用同名 .lrc / 已下载的歌词文件；内嵌歌词由后续 extrasJob 补。
+        val tags = if (current.isNas) null else runCatching { readTags(current) }.getOrNull()
         _audioTags.value = tags
         _lyrics.value = runCatching {
             container.lyricsLoader.load(current, tags?.embeddedLyrics, offset)
@@ -696,7 +922,14 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun previous() = container.playbackController.previous()
     fun seekTo(ms: Long) = container.playbackController.seekTo(ms)
     fun cycleRepeat() = container.playbackController.cycleRepeatMode()
+    fun cyclePlayMode() = container.playbackController.cyclePlayMode()
     fun toggleShuffle() = container.playbackController.toggleShuffle()
+    /** 播放模式菜单直接点选某一项：一次设定循环模式与随机，避免语义冲突。 */
+    fun setPlayMode(repeatMode: Int, shuffle: Boolean) =
+        container.playbackController.setPlayMode(repeatMode, shuffle)
+    /** 音量：设定绝对档位 / 相对增减，底层读写系统 STREAM_MUSIC。 */
+    fun setVolume(index: Int) = container.playbackController.setVolume(index)
+    fun adjustVolume(delta: Int) = container.playbackController.adjustVolume(delta)
     fun retry() = container.playbackController.retry()
     fun clearError() = container.playbackController.clearError()
 
@@ -849,6 +1082,33 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         _lyricCandidates.value = emptyList()
         _lyricsVersion.value++
         if (!silent) _message.emit("歌词已保存：${candidate.title}")
+        // 歌词落盘后顺带把封面也存下来：用户主动下载时不受「自动下载封面」开关限制，
+        // 后台自动下载则遵循开关；封面失败完全静默，不影响歌词已经保存成功。
+        downloadCoverAlongside(song, candidate, respectSetting = silent)
+    }
+
+    /**
+     * 下载歌词时同步保存封面。
+     * - 已有本地封面缓存：直接复用，不重复走网络；
+     * - 候选自带专辑图（网易云）：直接下载该地址，少一次搜索且匹配更准；
+     * - 没有地址：回退到封面双源匹配，并强制重试绕过失败冷却。
+     */
+    private fun downloadCoverAlongside(song: Song, candidate: LyricCandidate, respectSetting: Boolean) {
+        if (respectSetting && !settingsState.value.autoDownloadCover) return
+        container.coverFetcher.cached(song.id)?.let {
+            setCover(song.id, it)
+            return
+        }
+        viewModelScope.launch {
+            val direct = candidate.coverUrl.takeIf { it.isNotBlank() }
+                ?.let { runCatching { container.coverFetcher.fetchFromUrl(song, it) }.getOrNull() }
+            val uri = direct ?: runCatching { container.coverFetcher.fetch(song, force = true) }.getOrNull()
+            if (uri != null) {
+                container.musicRepository.setArtworkUri(song.id, uri)
+                setCover(song.id, uri)
+                if (!respectSetting) _message.emit("封面已随歌词一起保存")
+            }
+        }
     }
 
     fun adjustLyricsOffset(deltaMs: Long) {

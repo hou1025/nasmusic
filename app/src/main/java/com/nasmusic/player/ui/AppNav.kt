@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -37,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -73,12 +75,30 @@ fun AppRoot(
     LaunchedEffect(Unit) { vm.message.collect { snackbarHostState.showSnackbar(it) } }
     LaunchedEffect(Unit) { playerVm.message.collect { snackbarHostState.showSnackbar(it) } }
 
+    // 删除本地文件：Android 11+ 必须由系统确认框授权删除「其他应用创建的媒体文件」。
+    // 系统删完文件后回调 confirmed，再清本应用索引。
+    var pendingDeleteSongIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    val deleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        vm.onDeleteConfirmed(pendingDeleteSongIds, result.resultCode == android.app.Activity.RESULT_OK)
+        pendingDeleteSongIds = emptyList()
+    }
+    LaunchedEffect(Unit) {
+        vm.pendingDelete.collect { (sender, songIds) ->
+            pendingDeleteSongIds = songIds
+            deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }
+    }
+
     val permissions = remember {
         buildList {
             add(
                 if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
                 else Manifest.permission.READ_EXTERNAL_STORAGE
             )
+            // 12 及以下删除本地音乐文件需要写权限；13+ 用 MediaStore 删除不需要
+            if (Build.VERSION.SDK_INT <= 32) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.toTypedArray()
     }
@@ -159,8 +179,11 @@ fun AppRoot(
             }
         }
     }
+    // 横屏双栏下 dedupe / soundEffect 会内嵌成 DiscoverScreen，左侧已有播放卡片，
+    // 不再叠一个迷你播放器；竖屏独立页仍保留迷你播放器，方便去重试听时随手控制。
     val showMiniPlayer = playState.currentSong != null &&
         route != "player" && route != "discover" &&
+        !(useDiscover && (route == "dedupe" || route == "soundEffect")) &&
         !route.startsWith("fnosLogin") && !route.startsWith("onlineSourceLogin")
     // 列表/设置页的搜索结果浮层：返回键先清空搜索，不直接退出页面
     BackHandler(enabled = query.isNotBlank() && showSearchBar) { vm.setQuery("") }
@@ -253,6 +276,21 @@ fun AppRoot(
                                 SoundEffectScreen(vm, onBack = { nav.popBackStack() })
                             }
                         }
+                        // 「音乐去重」：竖屏独立页；横屏内嵌进双栏发现页右栏，左侧播放卡片常驻。
+                        composable("dedupe") {
+                            if (useDiscover) {
+                                DiscoverScreen(
+                                    vm, playerVm, nav,
+                                    startInDedupe = true,
+                                    dedupeExit = { nav.popBackStack() }
+                                )
+                            } else {
+                                DedupeScreen(
+                                    vm, playerVm,
+                                    onBack = { nav.popBackStack() }
+                                )
+                            }
+                        }
                         // 独立的网络音乐源页：竖屏首页顶栏云朵按钮直达；
                         // 横屏仍在发现页顶部 Tab 内嵌展示，不走此路由。
                         composable("nasSources") {
@@ -281,7 +319,8 @@ fun AppRoot(
                                 onOpenLibrary = { nav.navigate("library") { launchSingleTop = true } },
                                 onOpenSources = { nav.navigate("nasSources") { launchSingleTop = true } },
                                 onOpenSound = { nav.navigate("soundEffect") { launchSingleTop = true } },
-                                onOpenSettings = { nav.navigate("settings") { launchSingleTop = true } }
+                                onOpenSettings = { nav.navigate("settings") { launchSingleTop = true } },
+                                onOpenDedupe = { nav.navigate("dedupe") { launchSingleTop = true } }
                             )
                         }
                         composable(

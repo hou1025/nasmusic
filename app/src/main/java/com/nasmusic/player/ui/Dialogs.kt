@@ -17,9 +17,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +42,14 @@ fun SongOptionsMenu(
     onEditTags: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var confirmAction by remember { mutableStateOf<Int?>(null) } // 0=本地文件 1=本机缓存 2=服务器文件
+    // 只有本机歌曲才能删除真实文件；网络/NAS 曲目不显示该入口
+    val canDeleteLocal = !song.isNas && song.uri.startsWith("content://")
+    // 服务器源文件删除：SMB/WebDAV/飞牛支持；在线音源不支持
+    val canDeleteRemote = song.sourceType == com.nasmusic.player.core.SourceType.SMB ||
+        song.sourceType == com.nasmusic.player.core.SourceType.WEBDAV ||
+        song.sourceType == com.nasmusic.player.core.SourceType.FNOS
+
     Box {
         IconButton(onClick = { expanded = true }) {
             Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
@@ -61,7 +71,71 @@ fun SongOptionsMenu(
                 text = { Text("编辑标签") },
                 onClick = { expanded = false; onEditTags() }
             )
+            if (canDeleteLocal) {
+                DropdownMenuItem(
+                    text = { Text("删除本地文件", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    onClick = { expanded = false; confirmAction = 0 }
+                )
+            }
+            if (song.isNas) {
+                DropdownMenuItem(
+                    text = { Text("删除本机缓存") },
+                    onClick = { expanded = false; confirmAction = 1 }
+                )
+                if (canDeleteRemote) {
+                    DropdownMenuItem(
+                        text = { Text("删除服务器文件", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = { expanded = false; confirmAction = 2 }
+                    )
+                }
+            }
         }
+    }
+
+    if (confirmAction != null) {
+        val action = confirmAction!!
+        AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text(
+                when (action) {
+                    0 -> "删除本地文件"
+                    1 -> "删除本机缓存"
+                    else -> "删除服务器文件"
+                }
+            ) },
+            text = { Text(
+                when (action) {
+                    0 -> "确定要从手机中永久删除「${song.title}」吗？此操作不可撤销。"
+                    1 -> "只删除「${song.title}」在本机的音频/歌词/封面缓存，服务器文件不受影响，之后可重新缓存。"
+                    else -> "确定要删除服务器上的「${song.title}」吗？飞牛会移入回收站，SMB/WebDAV 为直接删除。会影响所有连接该音源的设备。"
+                }
+            ) },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (action) {
+                        0 -> vm.deleteLocalSong(song)
+                        1 -> vm.clearCachedSong(song)
+                        2 -> vm.deleteRemoteSong(song)
+                    }
+                    confirmAction = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("取消") } }
+        )
     }
 }
 

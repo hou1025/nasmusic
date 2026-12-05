@@ -55,6 +55,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -291,6 +296,104 @@ private fun blendColor(base: Color, other: Color, ratio: Float): Color {
         green = base.green + (other.green - base.green) * t,
         blue = base.blue + (other.blue - base.blue) * t
     )
+}
+
+/**
+ * 单个播放模式键：列表循环 / 单曲循环 / 随机播放各占一个可见按键。
+ * 点一下直接切到该模式，再点一下回到顺序播放；三个模式互斥，不会同时亮。
+ * 外形与普通圆形播控键完全一致，保持播放页原有的极简图标风格。
+ */
+@Composable
+private fun ModeButton(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    size: Dp,
+    iconRatio: Float,
+    foreground: Color,
+    onClick: () -> Unit
+) {
+    CircleButton(onClick = onClick, size = size, active = active) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = if (active) MaterialTheme.colorScheme.primary
+            else foreground.copy(alpha = 0.72f),
+            modifier = Modifier.size(size * iconRatio)
+        )
+    }
+}
+
+/**
+ * 音量键：同样的极简圆形播控键，点开是一条跟随主题的音量条 + 百分比。
+ * 音量取自系统 STREAM_MUSIC，硬件音量键的变化也会由播放状态心跳同步回来。
+ */
+@Composable
+private fun VolumeButton(
+    volume: Int,
+    maxVolume: Int,
+    playerVm: PlayerViewModel,
+    size: Dp,
+    iconRatio: Float,
+    foreground: Color
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val max = maxVolume.coerceAtLeast(1)
+    val muted = volume <= 0
+    val percent = (volume * 100f / max).toInt().coerceIn(0, 100)
+    Box {
+        CircleButton(onClick = { expanded = true }, size = size) {
+            Icon(
+                if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = "音量",
+                tint = foreground.copy(alpha = 0.72f),
+                modifier = Modifier.size(size * iconRatio)
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            Column(
+                Modifier
+                    .width(240.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    "音量 $percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = scheme.onSurface.copy(alpha = 0.72f)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { playerVm.adjustVolume(-1) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeDown,
+                            contentDescription = "减小音量",
+                            tint = scheme.onSurface.copy(alpha = 0.8f)
+                        )
+                    }
+                    Slider(
+                        value = volume.toFloat().coerceIn(0f, max.toFloat()),
+                        onValueChange = { playerVm.setVolume((it + 0.5f).toInt()) },
+                        valueRange = 0f..max.toFloat(),
+                        steps = (max - 1).coerceAtLeast(0),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { playerVm.adjustVolume(1) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "增大音量",
+                            tint = scheme.onSurface.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -704,13 +807,14 @@ fun PlayerScreen(
     onOpenLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSources: () -> Unit = {},
-    onOpenSound: () -> Unit = {}
+    onOpenSound: () -> Unit = {},
+    onOpenDedupe: () -> Unit = {}
 ) {
     // 车机 / 宽屏横屏走左右双栏；手机竖屏保留原版沉浸式单列布局。
     if (LocalCarMetrics.current.enabled) {
-        CarPlayerScreen(vm, playerVm, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound)
+        CarPlayerScreen(vm, playerVm, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound, onOpenDedupe)
     } else {
-        PhonePlayerScreen(vm, playerVm, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound)
+        PhonePlayerScreen(vm, playerVm, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound, onOpenDedupe)
     }
 }
 
@@ -723,7 +827,8 @@ private fun PhonePlayerScreen(
     onOpenLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSources: () -> Unit = {},
-    onOpenSound: () -> Unit = {}
+    onOpenSound: () -> Unit = {},
+    onOpenDedupe: () -> Unit = {}
 ) {
     val state by playerVm.state.collectAsStateWithLifecycle()
     val lyrics by playerVm.lyrics.collectAsStateWithLifecycle()
@@ -937,6 +1042,11 @@ private fun PhonePlayerScreen(
                             onClick = { showMore = false; onOpenSources() }
                         )
                         DropdownMenuItem(
+                            text = { Text("音乐去重") },
+                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                            onClick = { showMore = false; onOpenDedupe() }
+                        )
+                        DropdownMenuItem(
                             text = { Text("设置") },
                             leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
                             onClick = { showMore = false; onOpenSettings() }
@@ -1039,11 +1149,10 @@ private fun PhonePlayerScreen(
             val contentModifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .padding(horizontal = 10.dp, vertical = 2.dp)
             Box(contentModifier, contentAlignment = Alignment.Center) {
                 when (tab) {
-                    PlayerTab.COVER -> {
-                        // 封面 + 歌词整合视图：上半封面（缩小让出空间），下半滚动歌词
+                    PlayerTab.COVER -> {                        // 封面 + 歌词整合视图：上半封面（缩小让出空间），下半滚动歌词
                         Column(
                             Modifier.fillMaxSize(),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -1191,7 +1300,7 @@ private fun PhonePlayerScreen(
 
             // 歌名与标签：居中，展示我们自己的来源/格式信息
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -1278,38 +1387,44 @@ private fun PhonePlayerScreen(
                 )
             }
 
-            // 控制行：触点柔光 + 果冻回弹 + 主按钮进度环 + 呼吸光晕
+            // 控制行：5 个按键 —— 播放模式轮换 / 上一首 / 播放 / 下一首 / 音量。
+            // 模式键按「顺序 → 单曲循环 → 列表循环 → 顺序」轮换，图标随当前模式变化。
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 0.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CircleButton(
-                    onClick = { playerVm.toggleShuffle() },
-                    size = 46.dp,
-                    active = state.shuffle
-                ) {
-                    Icon(
-                        Icons.Default.Shuffle,
-                        contentDescription = "随机播放",
-                        tint = if (state.shuffle) MaterialTheme.colorScheme.primary
-                        else foreground.copy(alpha = 0.72f),
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                CircleButton(onClick = { playerVm.previous() }, size = 56.dp) {
+                ModeButton(
+                    label = when {
+                        state.shuffle -> "随机播放"
+                        state.repeatMode == Player.REPEAT_MODE_ONE -> "单曲循环"
+                        state.repeatMode == Player.REPEAT_MODE_ALL -> "列表循环"
+                        else -> "顺序播放"
+                    },
+                    icon = when {
+                        state.shuffle -> Icons.Default.Shuffle
+                        state.repeatMode == Player.REPEAT_MODE_ONE -> Icons.Default.RepeatOne
+                        else -> Icons.Default.Repeat
+                    },
+                    active = state.shuffle || state.repeatMode != Player.REPEAT_MODE_OFF,
+                    size = 38.dp,
+                    iconRatio = 0.52f,
+                    foreground = foreground,
+                    onClick = { playerVm.cyclePlayMode() }
+                )
+                CircleButton(onClick = { playerVm.previous() }, size = 48.dp) {
                     Icon(
                         Icons.Default.SkipPrevious,
                         contentDescription = "上一首",
                         tint = foreground,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                 }
                 CircleButton(
                     onClick = { playerVm.playPause() },
-                    size = 76.dp,
+                    size = 68.dp,
                     filled = true,
                     playing = state.isPlaying,
                     progress = playProgress
@@ -1387,30 +1502,23 @@ private fun PhonePlayerScreen(
                         }
                     }
                 }
-                CircleButton(onClick = { playerVm.next() }, size = 56.dp) {
+                CircleButton(onClick = { playerVm.next() }, size = 48.dp) {
                     Icon(
                         Icons.Default.SkipNext,
                         contentDescription = "下一首",
                         tint = foreground,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                 }
-                CircleButton(
-                    onClick = { playerVm.cycleRepeat() },
-                    size = 46.dp,
-                    active = state.repeatMode != Player.REPEAT_MODE_OFF
-                ) {
-                    Icon(
-                        if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne
-                        else Icons.Default.Repeat,
-                        contentDescription = "循环模式",
-                        tint = if (state.repeatMode == Player.REPEAT_MODE_OFF)
-                            foreground.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                VolumeButton(
+                    volume = state.volume,
+                    maxVolume = state.maxVolume,
+                    playerVm = playerVm,
+                    size = 38.dp,
+                    iconRatio = 0.52f,
+                    foreground = foreground
+                )
             }
-            Spacer(Modifier.height(4.dp))
         } // Column：播放页主体
         if (searchMode) {
             PlayerSearchOverlay(vm, playerVm, onClose = closeSearch)
@@ -1540,7 +1648,7 @@ private fun LyricsPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("下载歌词 · ${song.title}") },
+        title = { Text("下载歌词与封面 · ${song.title}") },
         text = {
             Column {
                 if (busy) {
@@ -1553,7 +1661,7 @@ private fun LyricsPickerDialog(
                     TextButton(onClick = onClear) { Text("清除本地歌词") }
                 }
                 InfoText(
-                    "按歌名、歌手与时长匹配；选中后保存到本机，下次播放离线可用。",
+                    "按歌名、歌手与时长匹配；选中后歌词与封面一并保存到本机，下次播放离线可用。",
                     Modifier.padding(bottom = 6.dp)
                 )
                 if (candidates.isEmpty() && !busy) {
@@ -1603,7 +1711,8 @@ private fun CarPlayerScreen(
     onOpenLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenSources: () -> Unit = {},
-    onOpenSound: () -> Unit = {}
+    onOpenSound: () -> Unit = {},
+    onOpenDedupe: () -> Unit = {}
 ) {
     val m = LocalCarMetrics.current
     val state by playerVm.state.collectAsStateWithLifecycle()
@@ -1655,6 +1764,11 @@ private fun CarPlayerScreen(
                             text = { Text("音效设置") },
                             leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null) },
                             onClick = { showMore = false; onOpenSound() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("音乐去重") },
+                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                            onClick = { showMore = false; onOpenDedupe() }
                         )
                         DropdownMenuItem(
                             text = { Text("网络音乐源") },
@@ -1926,25 +2040,30 @@ private fun CarPlayerScreen(
                                 )
                             }
 
-                            // 五个同色圆形按键，直径按车机触控目标放大
+                            // 五个同色圆形按键，直径按车机触控目标放大；紧贴时间行
                             Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CircleButton(
-                                    onClick = { playerVm.toggleShuffle() },
+                                ModeButton(
+                                    label = when {
+                                        state.shuffle -> "随机播放"
+                                        state.repeatMode == Player.REPEAT_MODE_ONE -> "单曲循环"
+                                        state.repeatMode == Player.REPEAT_MODE_ALL -> "列表循环"
+                                        else -> "顺序播放"
+                                    },
+                                    icon = when {
+                                        state.shuffle -> Icons.Default.Shuffle
+                                        state.repeatMode == Player.REPEAT_MODE_ONE -> Icons.Default.RepeatOne
+                                        else -> Icons.Default.Repeat
+                                    },
+                                    active = state.shuffle || state.repeatMode != Player.REPEAT_MODE_OFF,
                                     size = m.buttonSmall,
-                                    active = state.shuffle
-                                ) {
-                                    Icon(
-                                        Icons.Default.Shuffle,
-                                        contentDescription = "随机播放",
-                                        tint = if (state.shuffle) MaterialTheme.colorScheme.primary
-                                        else fg.copy(alpha = 0.80f),
-                                        modifier = Modifier.size(m.buttonSmall * 0.42f)
-                                    )
-                                }
+                                    iconRatio = 0.42f,
+                                    foreground = fg,
+                                    onClick = { playerVm.cyclePlayMode() }
+                                )
                                 CircleButton(
                                     onClick = { playerVm.previous() },
                                     size = m.buttonMedium
@@ -2044,21 +2163,14 @@ private fun CarPlayerScreen(
                                         modifier = Modifier.size(m.buttonMedium * 0.50f)
                                     )
                                 }
-                                CircleButton(
-                                    onClick = { playerVm.cycleRepeat() },
+                                VolumeButton(
+                                    volume = state.volume,
+                                    maxVolume = state.maxVolume,
+                                    playerVm = playerVm,
                                     size = m.buttonSmall,
-                                    active = state.repeatMode != Player.REPEAT_MODE_OFF
-                                ) {
-                                    Icon(
-                                        if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne
-                                        else Icons.Default.Repeat,
-                                        contentDescription = "循环模式",
-                                        tint = if (state.repeatMode == Player.REPEAT_MODE_OFF)
-                                            fg.copy(alpha = 0.80f)
-                                        else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(m.buttonSmall * 0.42f)
-                                    )
-                                }
+                                    iconRatio = 0.42f,
+                                    foreground = fg
+                                )
                             }
                         }
                     }
@@ -2399,10 +2511,8 @@ private fun CombinedLyrics(
                     animationSpec = tween(430)
                 )
                 val lineAlpha by animateFloatAsState(if (active) 1f else 0.86f, tween(430))
-                val lineScale by animateFloatAsState(
-                    if (active) 1.06f else 1f,
-                    spring(dampingRatio = 0.75f, stiffness = 380f)
-                )
+                // 字号固定不缩放：切换时的弹跳放大容易让文字跳动、看久了伤眼，
+                // 当前行只用颜色和透明度平滑过渡。
                 Text(
                     line.text,
                     style = MaterialTheme.typography.bodyLarge,
@@ -2412,11 +2522,7 @@ private fun CombinedLyrics(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 7.dp)
-                        .graphicsLayer {
-                            alpha = lineAlpha
-                            scaleX = lineScale
-                            scaleY = lineScale
-                        }
+                        .graphicsLayer { alpha = lineAlpha }
                 )
             }
         }

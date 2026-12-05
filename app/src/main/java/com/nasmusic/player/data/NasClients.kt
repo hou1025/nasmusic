@@ -74,6 +74,8 @@ interface NasRandomAccess {
 interface NasBrowser {
     fun listDir(path: String): List<NasEntry>
     fun open(path: String): NasRandomAccess
+    /** 删除远程文件；不支持删除的音源返回 false，不抛异常。 */
+    fun delete(path: String): Boolean = false
     fun close()
 }
 
@@ -246,6 +248,10 @@ class FnosBrowser(private val config: NasConfig) : NasBrowser {
         }
     }
 
+    override fun delete(path: String): Boolean = runCatching {
+        api.deleteTrack(path.trim('/'), permanent = false)
+    }.getOrDefault(false)
+
     override fun close() = api.close()
 }
 
@@ -298,6 +304,11 @@ class SmbBrowser(private val config: NasConfig) : NasBrowser {
             override fun close() = file.close()
         }
     }
+
+    override fun delete(path: String): Boolean = runCatching {
+        share.rm(path.trim().trimStart('/').replace('\\', '/'))
+        true
+    }.getOrDefault(false)
 
     override fun close() {
         runCatching { share.close() }
@@ -442,6 +453,11 @@ class WebDavBrowser(private val config: NasConfig) : NasBrowser {
             return range ?: response.header("Content-Length")?.toLongOrNull() ?: 0L
         }
     }
+
+    override fun delete(path: String): Boolean = runCatching {
+        val request = Request.Builder().url(urlOf(path)).auth().delete().build()
+        client.newCall(request).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
 
     /** 共享客户端由全局管理，此处不关闭。 */
     override fun close() = Unit
