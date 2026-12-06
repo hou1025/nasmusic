@@ -1,7 +1,7 @@
 # NasMusic · 无广告的本地音乐 + NAS + 飞牛 + 在线音源播放器
 
 > 轻量、**无广告**的 Android 音乐播放器，统一管理**本地音乐**、**NAS（SMB / WebDAV）**、**飞牛音乐（fnOS）**与**在线音乐源（Subsonic 兼容）**曲库。
-> 当前版本：`v2.3.38`（versionCode 75） · `com.nasmusic.player` · minSdk 24 / targetSdk 35
+> 当前版本：`v2.3.39`（versionCode 76） · `com.nasmusic.player` · minSdk 24 / targetSdk 35
 
 ---
 

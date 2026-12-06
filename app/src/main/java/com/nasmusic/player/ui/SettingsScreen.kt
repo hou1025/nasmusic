@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
@@ -74,7 +75,9 @@ fun SettingsScreen(
     playerVm: PlayerViewModel,
     nav: NavController,
     // 横屏双栏内嵌时传入：音效在右栏切换，左侧播放卡片保持不动；竖屏整页时为空走导航。
-    onOpenSound: (() -> Unit)? = null
+    onOpenSound: (() -> Unit)? = null,
+    // 音乐去重入口：内嵌在播放页时用它切换面板；独立设置页为空走导航。
+    onOpenDedupe: (() -> Unit)? = null
 ) {
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
@@ -142,6 +145,47 @@ fun SettingsScreen(
                             "CAR" -> "车载音效 · ${com.nasmusic.player.core.CarPreset.from(settings.carPreset).label}"
                             else -> "蝰蛇音效 / 车载音效 · 当前原生直通"
                         },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 音乐去重入口：原播放页「更多」菜单项，按用户要求移到设置页统一收纳
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp)
+                .clickable {
+                    if (onOpenDedupe != null) onOpenDedupe()
+                    else nav.navigate("dedupe") { launchSingleTop = true }
+                },
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+            )
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.CleaningServices,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("音乐去重", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "扫描重复歌曲，按音质挑选保留并删除多余文件",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

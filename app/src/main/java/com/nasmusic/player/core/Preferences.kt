@@ -43,7 +43,7 @@ data class SettingsState(
     val autoDownloadCover: Boolean = true,
     // ===== 音效设置（蝰蛇 / 车载）=====
     val soundMode: String = "OFF",
-    val viperPreset: String = "ORIGINAL",
+    val viperPreset: String = "POP",
     val carPreset: String = "CITY",
     val soundCustomEq: String = "",
     val soundBass: Int = -1,
@@ -122,7 +122,7 @@ class SettingsStore(private val context: Context) {
             artworkTint = p[Keys.ARTWORK_TINT] ?: true,
             autoDownloadCover = p[Keys.AUTO_COVER] ?: true,
             soundMode = p[Keys.SOUND_MODE] ?: "OFF",
-            viperPreset = p[Keys.VIPER_PRESET] ?: "ORIGINAL",
+            viperPreset = p[Keys.VIPER_PRESET] ?: "POP",
             carPreset = p[Keys.CAR_PRESET] ?: "CITY",
             soundCustomEq = p[Keys.SOUND_CUSTOM_EQ] ?: "",
             soundBass = p[Keys.SOUND_BASS] ?: -1,

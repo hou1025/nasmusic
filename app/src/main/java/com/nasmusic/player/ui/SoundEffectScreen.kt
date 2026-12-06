@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -113,11 +114,33 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
 
             Spacer(Modifier.height(12.dp))
 
-            // 模式切换
-            SectionCard("音效模式", Icons.Default.GraphicEq) {
-                ModeSelector(effect.mode) { vm.setSoundMode(it.key) }
+            // 音效开关：蝰蛇 / 车载各一个独立开关，互斥；关闭即回到原生直通。
+            // 用开关而非纯模式卡片，状态一眼可见（用户反馈「不知道有没有生效」）。
+            SectionCard("音效开关", Icons.Default.GraphicEq) {
+                EffectToggle(
+                    title = "蝰蛇音效",
+                    subtitle = "10 段 EQ / 低音 / 人声 / 环绕 / 混响，可精细调音",
+                    checked = effect.mode == SoundMode.VIPER,
+                    icon = Icons.Default.GraphicEq
+                ) { on ->
+                    vm.setSoundMode(if (on) SoundMode.VIPER.key else SoundMode.OFF.key)
+                }
+                Spacer(Modifier.height(6.dp))
+                EffectToggle(
+                    title = "车载音效",
+                    subtitle = "人声清晰、低音补偿路噪、声场偏向驾驶位",
+                    checked = effect.mode == SoundMode.CAR,
+                    icon = Icons.Default.DirectionsCar
+                ) { on ->
+                    vm.setSoundMode(if (on) SoundMode.CAR.key else SoundMode.OFF.key)
+                }
                 Spacer(Modifier.height(8.dp))
-                InfoText(effect.mode.description)
+                val status = when (effect.mode) {
+                    SoundMode.VIPER -> "已开启：蝰蛇音效 · ${effect.viper.label}"
+                    SoundMode.CAR -> "已开启：车载音效 · ${effect.car.label}"
+                    SoundMode.OFF -> "已关闭：原生直通，不附加任何音效"
+                }
+                InfoText("$status。${effect.mode.description}")
             }
 
             when (effect.mode) {
@@ -153,30 +176,52 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
     }
 }
 
+/** 音效总开关：整行可点，右侧 Switch 显示状态；标题下方给出一句话说明。 */
 @Composable
-private fun ModeSelector(current: SoundMode, onSelect: (SoundMode) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SoundMode.values().forEach { mode ->
-            val selected = mode == current
-            Card(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { onSelect(mode) },
-                colors = CardDefaults.cardColors(
-                    containerColor = if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant
-                ),
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
-            ) {
+private fun EffectToggle(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onToggle: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!checked) },
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        )
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (checked) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
-                    mode.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (checked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(Modifier.width(8.dp))
+            Switch(checked = checked, onCheckedChange = onToggle)
         }
     }
 }

@@ -82,13 +82,10 @@ class AudioEffectChain(private val context: Context) {
             release()
             return
         }
-        // 原生直通模式：一个效果器都不创建。旧实现即使 OFF 也会 new 出 6 个
-        // AudioEffect（Binder 跨进程调用 + 音频图重连），既阻塞线程又强制关闭
-        // ExoPlayer 的音频直通路径，是本地音乐也卡的系统级根因之一。
-        if (state.mode == SoundMode.OFF) {
-            release()
-            return
-        }
+        // 关键修复：效果器必须在 AudioTrack 建立时就 attach，之后只切 enabled 才会即时生效。
+        // 旧实现在 OFF 时 release 掉全部效果器，等用户切到蝰蛇/车载再新建，
+        // 新建的 effect 对「已经在播放的 AudioTrack」不起作用 → 表现为切了模式没声音变化。
+        // 现在无论当前模式都先创建并 attach，启用/关闭只由 apply() 的 enabled 控制。
         // 同一 session 只更新参数，不重建效果器。
         if (sessionId == attachedSession) {
             apply(state)
@@ -98,6 +95,7 @@ class AudioEffectChain(private val context: Context) {
         attachedSession = sessionId
         lastState = state
 
+        // 在 IO 线程创建（调用方已切 Dispatchers.IO），避免 Binder 调用阻塞主线程。
         equalizer = runCatching { Equalizer(0, sessionId) }.getOrNull()
         bassBoost = runCatching { BassBoost(0, sessionId) }.getOrNull()
         virtualizer = runCatching { Virtualizer(0, sessionId) }.getOrNull()
@@ -124,12 +122,9 @@ class AudioEffectChain(private val context: Context) {
     fun apply(state: SoundEffectState) {
         lastState = state
         val on = state.mode != SoundMode.OFF
-        // 从音效切回原生直通时，必须彻底释放效果器实例，否则音频仍走效果链处理路径
-        if (!on) {
-            release()
-            lastState = state
-            return
-        }
+        // 原生直通：只把每个效果器的 enabled 置 false，绝不 release 实例。
+        // 实例必须常驻在 AudioTrack 的 audio session 上，否则下次开启时新建的
+        // effect 对当前已存在的 AudioTrack 无效（用户感知的「开关没效果」）。
         applyEqualizer(state, on)
         applyBass(state, on)
         applySurround(state, on)

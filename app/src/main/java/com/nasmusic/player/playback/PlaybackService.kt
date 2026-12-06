@@ -163,10 +163,11 @@ class PlaybackService : MediaSessionService() {
                 // 同上：设置变化也要在 IO 线程重建效果器，避免阻塞主线程
                 val sid = effectSessionId
                 if (sid != C.AUDIO_SESSION_ID_UNSET) {
+                    // 必须走 attach：效果器要常驻在 AudioTrack 的 session 上，
+                    // 单纯 apply 在未 attach 时所有效果器都是 null，等于空转。
                     scope.launch(Dispatchers.IO) { effectChain.attach(sid, effect) }
-                } else {
-                    scope.launch(Dispatchers.IO) { effectChain.apply(effect) }
                 }
+                // session 尚未分配时不处理：onAudioSessionIdChanged 会用 currentSoundEffect 补上
             }
         }
 

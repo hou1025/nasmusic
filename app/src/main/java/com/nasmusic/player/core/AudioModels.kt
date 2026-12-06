@@ -120,7 +120,9 @@ enum class CarNoise(val key: String, val label: String, val extraLoudnessMb: Int
  */
 data class SoundEffectState(
     val modeKey: String = SoundMode.OFF.key,
-    val viperPresetKey: String = ViperPreset.ORIGINAL.key,
+    // 默认用「流行」而非「原声」：原声预设 10 段 EQ 与各项强度全为 0，
+    // 用户开启蝰蛇音效后听不出任何变化，误以为开关无效。
+    val viperPresetKey: String = ViperPreset.POP.key,
     val carPresetKey: String = CarPreset.CITY.key,
     /** 10 段 EQ dB 值，逗号分隔；空串表示沿用当前预设曲线。 */
     val customEq: String = "",
