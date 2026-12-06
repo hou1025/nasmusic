@@ -949,7 +949,10 @@ private fun PhonePlayerScreen(
                     .statusBarsPadding()
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.58f))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val labels = listOf("音乐", "搜索", "音源", "音效", "设置")
@@ -1061,7 +1064,10 @@ private fun PhonePlayerScreen(
                 // 按用户要求取消左侧收起箭头与右侧「更多」按钮；收起播放页用系统返回键。
                 // 按钮位置固定不随内容滑动而滚动；点击切换对应面板，当前面板按钮高亮。
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.58f))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val paneLabels = listOf("音乐", "搜索", "音源", "音效", "设置")
@@ -1159,8 +1165,14 @@ private fun PhonePlayerScreen(
                 }
             }
 
-            // 歌名与标签：居中，展示我们自己的来源/格式信息
+            // 底部播放区：半透明玻璃背景，歌词/封面可透出，播控内容保持原样
             Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.58f))
+            ) {
+                // 歌名与标签：居中，展示我们自己的来源/格式信息
+                Column(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1380,6 +1392,7 @@ private fun PhonePlayerScreen(
                     foreground = foreground
                 )
             }
+            } // 底部半透明播放区
         } // Column：播放页主体
         if (searchMode) {
             PlayerSearchOverlay(vm, playerVm, onClose = closeSearch)
