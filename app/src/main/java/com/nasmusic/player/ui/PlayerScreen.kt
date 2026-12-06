@@ -362,6 +362,32 @@ private fun Modifier.lyricsFade(): Modifier = this
         )
     }
 
+/**
+ * 内容区上下边缘渐隐：只降低内容自身透明度，不叠加任何纯色遮罩。
+ * 这样列表卡片淡出后直接透出页面原渐变，不会像覆盖 background 那样出现灰粉色块。
+ */
+private fun Modifier.contentEdgeFade(
+    top: Dp = 10.dp,
+    bottom: Dp = 28.dp
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val h = size.height
+        if (h <= 0f) return@drawWithContent
+        val topStop = (top.toPx() / h).coerceIn(0f, 0.4f)
+        val bottomStop = ((h - bottom.toPx()) / h).coerceIn(0.6f, 1f)
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Transparent,
+                topStop to Color.Black,
+                bottomStop to Color.Black,
+                1f to Color.Transparent
+            ),
+            blendMode = BlendMode.DstIn
+        )
+    }
+
 private fun blendColor(base: Color, other: Color, ratio: Float): Color {
     val t = ratio.coerceIn(0f, 1f)
     return Color(
@@ -1112,8 +1138,7 @@ private fun PhonePlayerScreen(
 
             // 中间内容区：五个面板与顶栏按钮一一对应，左右滑动切换，菜单（顶栏）保持不动。
             // 面板 0 = 音乐列表；1 搜索 / 2 音源 / 3 音效 / 4 设置。虚拟页取模实现首尾循环。
-            // 外层 Box 负责上下渐隐：列表卡片淡出到页面底色，与顶栏、底部播控自然衔接。
-            val fadeColors = LocalAppBackdropColors.current
+            // 内容自身做透明度渐隐，不覆盖纯色块，保证页面渐变在上下两端连续。
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -1121,7 +1146,7 @@ private fun PhonePlayerScreen(
             ) {
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().contentEdgeFade(),
                     verticalAlignment = Alignment.Top
                 ) { virtualPage ->
                 val page = ((virtualPage % 5) + 5) % 5
@@ -1171,30 +1196,6 @@ private fun PhonePlayerScreen(
                     )
                     }
                 }
-                // 顶部渐隐：内容从顶栏下方淡入，不再出现硬切边
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(fadeColors.top, Color.Transparent)
-                            )
-                        )
-                )
-                // 底部渐隐：列表/歌词在播控区后淡出，避免文字叠在一起
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(72.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, fadeColors.bottom)
-                            )
-                        )
-                )
             }
 
             // 底部播放区：半透明玻璃背景，歌词/封面可透出，播控内容保持原样
