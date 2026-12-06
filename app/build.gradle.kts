@@ -12,8 +12,8 @@ android {
         applicationId = "com.nasmusic.player"
         minSdk = 24
         targetSdk = 35
-        versionCode = 79
-        versionName = "2.3.42"
+        versionCode = 80
+        versionName = "2.3.43"
     }
 
     buildTypes {
