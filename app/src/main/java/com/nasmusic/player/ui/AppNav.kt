@@ -312,7 +312,7 @@ fun AppRoot(
                         }
                         composable("player") {
                             PlayerScreen(
-                                vm, playerVm,
+                                vm, playerVm, nav,
                                 onBack = {
                                     // 启动页就是播放页：此时「收起」等于打开音乐列表
                                     if (!nav.popBackStack()) {

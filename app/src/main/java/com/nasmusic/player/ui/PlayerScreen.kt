@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class
+)
 
 package com.nasmusic.player.ui
 
@@ -6,6 +9,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.BackHandler
+import androidx.navigation.NavController
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -50,6 +54,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,6 +106,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -140,7 +147,9 @@ import com.nasmusic.player.data.LyricCandidate
 import com.nasmusic.player.data.Lyrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -815,6 +824,7 @@ private fun PlayerSearchOverlay(
 fun PlayerScreen(
     vm: MainViewModel,
     playerVm: PlayerViewModel,
+    nav: NavController,
     onBack: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -826,7 +836,7 @@ fun PlayerScreen(
     if (LocalCarMetrics.current.enabled) {
         CarPlayerScreen(vm, playerVm, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound, onOpenDedupe)
     } else {
-        PhonePlayerScreen(vm, playerVm, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound, onOpenDedupe)
+        PhonePlayerScreen(vm, playerVm, nav, onBack, onOpenLibrary, onOpenSettings, onOpenSources, onOpenSound, onOpenDedupe)
     }
 }
 
@@ -835,6 +845,7 @@ fun PlayerScreen(
 private fun PhonePlayerScreen(
     vm: MainViewModel,
     playerVm: PlayerViewModel,
+    nav: NavController,
     onBack: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1003,30 +1014,12 @@ private fun PhonePlayerScreen(
         .ifBlank { "音频" }
         .uppercase()
 
-    // 竖屏：原「更多」下拉菜单改为顶栏一排按钮；左右滑动内容区只切换当前高亮按钮，不自动跳转。
-    var activeMoreIndex by remember { mutableStateOf(0) }
-    val moreActions = listOf(
-        "网络音乐源" to { onOpenSources() },
-        "音乐去重" to { onOpenDedupe() },
-        "歌曲信息" to { showDetails = true },
-        "重新匹配封面" to { playerVm.refreshCover(song) },
-        (if (song.isFavorite) "取消收藏" else "收藏") to { playerVm.toggleFavorite(song) },
-        "下载歌词" to {
-            tab = PlayerTab.LYRICS
-            showLyrics = true
-            playerVm.searchLyrics(song)
-        },
-        "歌词 -0.5s" to { playerVm.adjustLyricsOffset(-500L) },
-        "歌词 +0.5s" to { playerVm.adjustLyricsOffset(500L) },
-        "播放队列" to { showQueue = true },
-        "加入列表" to { showPlaylist = true },
-        "缓存本曲" to { playerVm.cacheCurrentSong() },
-        "缓存列表" to { playerVm.cacheQueue() },
-        "睡眠定时" to { showSleep = true }
-    )
-    val topButtonScroll = rememberScrollState()
-    LaunchedEffect(activeMoreIndex) {
-        topButtonScroll.animateScrollTo(activeMoreIndex * 108)
+    // 竖屏：顶栏五个按钮固定不动；左右滑动中间内容区切换五个功能面板，当前按钮高亮。
+    // 面板顺序与顶栏按钮一一对应：音乐列表 / 搜索 / 音源 / 音效 / 设置。
+    val paneScope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 5 })
+    val goPane: (Int) -> Unit = { index ->
+        paneScope.launch { pagerState.animateScrollToPage(index) }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -1036,50 +1029,117 @@ private fun PhonePlayerScreen(
                 .background(backdrop)
                 .statusBarsPadding()
         ) {
-                // 顶部：收起箭头 + 常用按钮 + 原「更多」菜单摊平成按钮
+                // 顶部：收起箭头 + 五个固定按钮（音乐列表/搜索/音源/音效/设置）+ 更多下拉。
+                // 按钮位置固定不随内容滑动而滚动；点击切换对应面板，当前面板按钮高亮。
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(topButtonScroll).padding(horizontal = 6.dp, vertical = 2.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                // 收起箭头：圆形胶囊背景，与右侧按钮视觉语言统一
-                Box(
-                    Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
-                        .clickable(onClick = onBack),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.KeyboardArrowDown,
-                        contentDescription = "收起",
-                        tint = foreground,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    // 收起箭头：圆形胶囊背景，与右侧按钮视觉语言统一
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "收起",
+                            tint = foreground,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    val paneLabels = listOf("音乐列表", "搜索", "音源", "音效", "设置")
+                    paneLabels.forEachIndexed { index, label ->
+                        TopTextButton(
+                            label,
+                            { goPane(index) },
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                            highlighted = pagerState.currentPage == index
+                        )
+                        if (index < paneLabels.lastIndex) Spacer(Modifier.width(4.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    // 次要功能收进「更多」，不占用顶栏固定按钮位置
+                    Box {
+                        IconButton(onClick = { showMore = true }) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "更多",
+                                tint = foreground
+                            )
+                        }
+                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            DropdownMenuItem(
+                                text = { Text("音乐去重") },
+                                leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
+                                onClick = { showMore = false; onOpenDedupe() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("歌曲信息") },
+                                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                onClick = { showMore = false; showDetails = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("重新匹配封面") },
+                                onClick = { showMore = false; playerVm.refreshCover(song) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (song.isFavorite) "取消收藏" else "收藏") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (song.isFavorite) Icons.Default.Favorite
+                                        else Icons.Default.FavoriteBorder,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = { showMore = false; playerVm.toggleFavorite(song) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("下载歌词") },
+                                onClick = {
+                                    showMore = false
+                                    tab = PlayerTab.LYRICS
+                                    showLyrics = true
+                                    playerVm.searchLyrics(song)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("歌词 -0.5s") },
+                                onClick = { showMore = false; playerVm.adjustLyricsOffset(-500L) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("歌词 +0.5s") },
+                                onClick = { showMore = false; playerVm.adjustLyricsOffset(500L) }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("播放队列") },
+                                onClick = { showMore = false; showQueue = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("加入列表") },
+                                onClick = { showMore = false; showPlaylist = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("缓存本曲") },
+                                onClick = { showMore = false; playerVm.cacheCurrentSong() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("缓存列表") },
+                                onClick = { showMore = false; playerVm.cacheQueue() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("睡眠定时") },
+                                onClick = { showMore = false; showSleep = true }
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.width(8.dp))
-                // 文字按钮按使用频率从左到右：音乐列表（最常用·主操作）→ 搜索 → 音源 → 音效 → 设置 → 更多
-                // horizontalScroll 下 weight 无法测量，改用固定间距；窄屏可横向滑动访问全部按钮
-                TopTextButton("音乐列表", { onOpenLibrary() }, compact = true, emphasized = true)
-                Spacer(Modifier.width(7.dp))
-                TopTextButton("搜索", { searchMode = true }, compact = true)
-                Spacer(Modifier.width(7.dp))
-                TopTextButton("音源", onOpenSources, compact = true)
-                Spacer(Modifier.width(7.dp))
-                TopTextButton("音效", onOpenSound, compact = true)
-                Spacer(Modifier.width(7.dp))
-                TopTextButton("设置", { onOpenSettings() }, compact = true)
-                // 原「更多」菜单项全部摊平为顶栏按钮，左右滑动内容区只切换高亮
-                moreActions.forEachIndexed { index, action ->
-                    Spacer(Modifier.width(7.dp))
-                    TopTextButton(
-                        action.first,
-                        action.second,
-                        compact = true,
-                        highlighted = index == activeMoreIndex
-                    )
-                }
-            }
 
             // 循环模式只由右下角按钮控制，重复的胶囊已移除
 
@@ -1104,34 +1164,18 @@ private fun PhonePlayerScreen(
                 }
             }
 
-            // 中间内容区：封面歌词整合后统一占满剩余空间，上半封面 + 下半滚动歌词
+            // 中间内容区：五个面板与顶栏按钮一一对应，左右滑动切换，菜单（顶栏）保持不动。
+            // 面板 0 = 原封面歌词播放器；1 搜索 / 2 音源 / 3 音效 / 4 设置。
             val contentModifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 10.dp, vertical = 2.dp)
-                .pointerInput(moreActions.size) {
-                    var accumulated = 0f
-                    var switched = false
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            accumulated = 0f
-                            switched = false
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            accumulated += dragAmount
-                            if (!switched && kotlin.math.abs(accumulated) > 48f) {
-                                activeMoreIndex = if (dragAmount < 0f) {
-                                    (activeMoreIndex + 1) % moreActions.size
-                                } else {
-                                    (activeMoreIndex - 1 + moreActions.size) % moreActions.size
-                                }
-                                switched = true
-                            }
-                        }
-                    )
-                }
-            Box(contentModifier, contentAlignment = Alignment.Center) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = contentModifier,
+                verticalAlignment = Alignment.Top
+            ) { page ->
+                when (page) {
+                    0 -> Box(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 2.dp), contentAlignment = Alignment.Center) {
                 when (tab) {
                     PlayerTab.COVER -> {                        // 封面 + 歌词整合视图：上半封面（缩小让出空间），下半滚动歌词
                         Column(
@@ -1276,6 +1320,41 @@ private fun PhonePlayerScreen(
                             }
                         }
                     }
+                }
+                    }
+
+                    // 面板 1：搜索 —— 内嵌搜索框与结果，选歌后回到播放器面板
+                    1 -> {
+                        val paneQuery by vm.query.collectAsStateWithLifecycle()
+                        Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 2.dp)) {
+                            AppSearchBar(
+                                query = paneQuery,
+                                onQueryChange = {
+                                    vm.setQuery(it)
+                                    if (it.isNotBlank()) vm.rememberSearch(it)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (paneQuery.isBlank()) {
+                                Box(Modifier.weight(1f)) { EmptyState("输入歌名、歌手或专辑搜索") }
+                            } else {
+                                Box(Modifier.weight(1f)) {
+                                    SearchResultsPanel(vm, playerVm, onPicked = { goPane(0) })
+                                }
+                            }
+                        }
+                    }
+
+                    // 面板 2：音源 —— 内嵌网络音源管理
+                    2 -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        NasSourcesSection(vm, nav)
+                    }
+
+                    // 面板 3：音效 —— 内嵌音效中心
+                    3 -> SoundEffectScreen(vm, onBack = { goPane(0) }, embedded = true)
+
+                    // 面板 4：设置 —— 内嵌设置页，点音效时切到音效面板
+                    4 -> SettingsScreen(vm, playerVm, nav, onOpenSound = { goPane(3) })
                 }
             }
 
