@@ -55,6 +55,10 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
     val viperInstalled = remember { vm.isViperInstalled() }
 
     Scaffold(
+        // 内嵌在播放页时背景透明，让页面渐变从顶栏一直延续到底部播控区，避免中间白底硬分界；
+        // 独立音效页保持原 surface 背景。
+        containerColor = if (embedded) androidx.compose.ui.graphics.Color.Transparent
+        else MaterialTheme.colorScheme.surface,
         // 标题不再固定在顶栏：竖屏只保留返回键，横屏内嵌时外层已有返回栏则完全省略。
         // "音效中心"标题作为正文首行，随设置内容一起滚动。
         topBar = {
