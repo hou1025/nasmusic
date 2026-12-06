@@ -1,5 +1,7 @@
 package com.nasmusic.player.ui
 
+import android.content.Context
+import android.media.AudioManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,10 +28,14 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +47,9 @@ import com.nasmusic.player.core.SoundMode
 import com.nasmusic.player.core.ViperModules
 import com.nasmusic.player.core.ViperPreset
 import com.nasmusic.player.core.toEqString
+import com.nasmusic.player.playback.AudioEffectChain
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
@@ -53,6 +62,23 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
     val effect = settings.soundEffect
     // V4A 安装检测只做一次（页面进入时）
     val viperInstalled = remember { vm.isViperInstalled() }
+    // 音效硬件支持探测：在 IO 线程用临时 session 创建一遍效果器，只读取可用性。
+    // 若某些项不支持，对应用户切换预设自然听不出差别，这里明确提示，避免误判为「开关坏了」。
+    val context = LocalContext.current
+    var effectSupport by remember { mutableStateOf<AudioEffectChain.Availability?>(null) }
+    LaunchedEffect(Unit) {
+        effectSupport = withContext(Dispatchers.IO) {
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val sid = am.generateAudioSessionId()
+                val probe = AudioEffectChain(context)
+                probe.attach(sid, SoundEffectState(modeKey = SoundMode.VIPER.key))
+                val result = probe.availability
+                probe.release()
+                result
+            }.getOrNull()
+        }
+    }
 
     Scaffold(
         // 内嵌在播放页时背景透明，让页面渐变从顶栏一直延续到底部播控区，避免中间白底硬分界；
@@ -114,6 +140,42 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
                         modifier = Modifier.padding(14.dp)
                     )
                 }
+            }
+
+            effectSupport?.let { support ->
+                val items = listOf(
+                    "均衡器" to support.equalizer,
+                    "低音" to support.bass,
+                    "清晰度" to support.clarityViaEq,
+                    "环绕" to support.surround,
+                    "混响" to support.reverb,
+                    "回放增益" to support.playbackGain,
+                    "限幅" to support.limiter
+                )
+                val yes = items.filter { it.second }.joinToString("、") { it.first }
+                val no = items.filter { !it.second }.joinToString("、") { it.first }
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(
+                            "本机音效支持：$yes",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (no.isNotBlank()) {
+                            Text(
+                                "不支持：$no（这些项切换后不会有声音变化）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
 
             Spacer(Modifier.height(12.dp))

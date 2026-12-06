@@ -1,4 +1,7 @@
-# NasMusic 本轮交付概览（v2.3.46）
+# NasMusic 本轮交付概览（v2.3.47）
+
+> v2.3.47（音效无变化修复）：播放前预分配 audio session 并设给 ExoPlayer，让效果器在 AudioTrack 建立前进入链路；音效链变更加互斥锁避免旧状态覆盖；音效中心新增本机效果器支持提示。
+> 版本：versionCode 84 / versionName 2.3.47。
 
 > v2.3.46（衔接过渡重做）：撤销 v2.3.45 的纯色渐变遮罩（产生灰粉色块），改为内容自身 DstIn 透明度渐隐（顶 10dp / 底 28dp），淡出后直接透出原页面渐变，衔接自然无色块。
 > 版本：versionCode 83 / versionName 2.3.46。

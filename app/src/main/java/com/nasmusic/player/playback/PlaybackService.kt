@@ -5,6 +5,7 @@ package com.nasmusic.player.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.PowerManager
 import android.os.Handler
 import android.os.Looper
@@ -29,6 +30,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -70,6 +72,22 @@ class PlaybackService : MediaSessionService() {
     /** 当前 ExoPlayer 的 audio session，供设置变更时在 IO 线程重新附加音效链。 */
     @Volatile
     private var effectSessionId = C.AUDIO_SESSION_ID_UNSET
+    /** 串行化音效链的 attach/apply，避免多次设置变更并发时旧状态覆盖新状态。 */
+    private val effectMutex = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * 统一提交音效配置。必须串行执行：同一 session 只更新参数，不重建效果器；
+     * 若并发调用，后到的旧状态可能覆盖用户刚选的新预设，表现为「切了没变化」。
+     */
+    private fun submitEffectChain(state: com.nasmusic.player.core.SoundEffectState) {
+        val sid = effectSessionId
+        if (sid == C.AUDIO_SESSION_ID_UNSET) return
+        scope.launch(Dispatchers.IO) {
+            effectMutex.withLock {
+                effectChain.attach(sid, state)
+            }
+        }
+    }
 
     /**
      * 播放状态写盘节流：Player.Listener 的状态回调非常频繁（切歌/跳转/播放暂停等），
@@ -107,7 +125,7 @@ class PlaybackService : MediaSessionService() {
             // 就要十几到几十毫秒，6 个连建会阻塞主线程上百毫秒 → 表现为切歌卡顿/掉帧。
             // 这里切到 IO 线程做，并且「原生直通」模式下完全不创建效果器。
             effectSessionId = audioSessionId
-            scope.launch(Dispatchers.IO) { effectChain.attach(audioSessionId, currentSoundEffect) }
+            submitEffectChain(currentSoundEffect)
         }
     }
 
@@ -135,6 +153,14 @@ class PlaybackService : MediaSessionService() {
             .setBackBuffer(45_000, true)
             .build()
 
+        // 关键修复：自己预分配 audio session 并在 AudioTrack 建立前设给 ExoPlayer。
+        // 之前靠 onAudioSessionIdChanged 回调时 AudioTrack 已经存在，部分机型上
+        // 此时才创建的 AudioEffect 不会进入当前播放链路 → 切任何音效都没声音变化。
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val effectSession = runCatching { audioManager.generateAudioSessionId() }
+            .getOrDefault(C.AUDIO_SESSION_ID_UNSET)
+        if (effectSession != C.AUDIO_SESSION_ID_UNSET) effectSessionId = effectSession
+
         val exoPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setLoadControl(loadControl)
@@ -150,6 +176,9 @@ class PlaybackService : MediaSessionService() {
                 true
             )
             .build()
+        if (effectSession != C.AUDIO_SESSION_ID_UNSET) {
+            runCatching { exoPlayer.setAudioSessionId(effectSession) }
+        }
         exoPlayer.addListener(stateListener)
         player = exoPlayer
         // 服务重建/恢复播放时 onIsPlayingChanged 可能不会立即回调，这里按当前状态兜底申请
@@ -160,14 +189,10 @@ class PlaybackService : MediaSessionService() {
             container.settings.settings.collect { settings ->
                 val effect = settings.soundEffect
                 currentSoundEffect = effect
-                // 同上：设置变化也要在 IO 线程重建效果器，避免阻塞主线程
-                val sid = effectSessionId
-                if (sid != C.AUDIO_SESSION_ID_UNSET) {
-                    // 必须走 attach：效果器要常驻在 AudioTrack 的 session 上，
-                    // 单纯 apply 在未 attach 时所有效果器都是 null，等于空转。
-                    scope.launch(Dispatchers.IO) { effectChain.attach(sid, effect) }
-                }
-                // session 尚未分配时不处理：onAudioSessionIdChanged 会用 currentSoundEffect 补上
+                // 必须走 attach：效果器要常驻在 AudioTrack 的 session 上，
+                // 单纯 apply 在未 attach 时所有效果器都是 null，等于空转。
+                submitEffectChain(effect)
+                // session 尚未分配时不处理：预分配的 session 会在 onCreate 里补上
             }
         }
 
