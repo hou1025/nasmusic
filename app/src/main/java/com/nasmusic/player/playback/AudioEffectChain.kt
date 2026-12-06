@@ -130,8 +130,13 @@ class AudioEffectChain(private val context: Context) {
         applySurround(state, on)
         applyReverb(state, on)
         applyLoudness(state, on)
-        applyLimiter(on && state.mode == SoundMode.VIPER &&
-                ViperModules.enabled(state.viperModules, ViperModules.LIMITER))
+        // 限幅对两种模式都启用：预设加强后低音/增益更高，需要限幅防破音。
+        val limiterOn = when (state.mode) {
+            SoundMode.VIPER -> ViperModules.enabled(state.viperModules, ViperModules.LIMITER)
+            SoundMode.CAR -> true
+            SoundMode.OFF -> false
+        }
+        applyLimiter(on && limiterOn)
     }
 
     private fun applyEqualizer(state: SoundEffectState, on: Boolean) {
@@ -195,8 +200,12 @@ class AudioEffectChain(private val context: Context) {
     private fun applyReverb(state: SoundEffectState, on: Boolean) {
         val r = reverb ?: return
         runCatching {
-            val allowed = on && (state.mode == SoundMode.VIPER &&
-                    ViperModules.enabled(state.viperModules, ViperModules.REVERB))
+            // 车载模式同样使用混响：全车/前排声场靠 seat.reverb 产生可听的空间变化。
+            val allowed = on && when (state.mode) {
+                SoundMode.VIPER -> ViperModules.enabled(state.viperModules, ViperModules.REVERB)
+                SoundMode.CAR -> true
+                SoundMode.OFF -> false
+            }
             if (!allowed || state.effectiveReverb == 0.toShort()) {
                 r.enabled = false
                 return@runCatching

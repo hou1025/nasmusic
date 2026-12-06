@@ -8,9 +8,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 private val Context.dataStore by preferencesDataStore(name = "nasmusic_settings")
 
@@ -100,6 +104,23 @@ class SettingsStore(private val context: Context) {
         val CAR_NOISE = stringPreferencesKey("car_noise")
         val CAR_DUCKING = booleanPreferencesKey("car_ducking")
         val CAR_AUTO_ENABLE = booleanPreferencesKey("car_auto_enable")
+        /** v2.3.48 一次性升级标记：把混响/频谱扩展纳入默认模块，老用户也生效。 */
+        val EFFECT_ENHANCED_V348 = booleanPreferencesKey("effect_enhanced_v348")
+    }
+
+    init {
+        // 老版本保存的 viperModules 不含混响/频谱扩展，仅改默认值对老用户无效。
+        // 这里做一次性迁移，把新默认模块写进去，之后完全尊重用户自己改过的开关。
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching {
+                context.dataStore.edit { p ->
+                    if (p[Keys.EFFECT_ENHANCED_V348] != true) {
+                        p[Keys.VIPER_MODULES] = ViperModules.DEFAULT
+                        p[Keys.EFFECT_ENHANCED_V348] = true
+                    }
+                }
+            }
+        }
     }
 
     val settings: Flow<SettingsState> = context.dataStore.data.map { p ->

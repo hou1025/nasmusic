@@ -29,7 +29,8 @@ object ViperModules {
 
     const val ALL = EQUALIZER or DYNAMIC_BASS or CLARITY or SURROUND or REVERB or
             PLAYBACK_GAIN or LIMITER or SPECTRAL_EXTEND
-    const val DEFAULT = EQUALIZER or DYNAMIC_BASS or CLARITY or SURROUND or PLAYBACK_GAIN or LIMITER
+    const val DEFAULT = EQUALIZER or DYNAMIC_BASS or CLARITY or SURROUND or REVERB or
+            PLAYBACK_GAIN or LIMITER or SPECTRAL_EXTEND
 
     fun enabled(mask: Int, module: Int): Boolean = mask and module != 0
 }
@@ -50,17 +51,17 @@ enum class ViperPreset(
     val loudnessMb: Int
 ) {
     ORIGINAL("ORIGINAL", "原声", "平直曲线，仅做轻微响度补偿", intArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
-    POP("POP", "流行", "低频微升、高频提亮，适合流行乐", intArrayOf(2, 1, 0, 0, 1, 2, 2, 1, 0, 0), 220, 120, 80, 1, 80),
-    ROCK("ROCK", "摇滚", "强化低频与高频，中频略凹", intArrayOf(4, 3, 1, -1, -1, 1, 3, 4, 3, 2), 420, 100, 160, 0, 120),
-    JAZZ("JAZZ", "爵士", "中频温暖，高频柔和不刺耳", intArrayOf(2, 1, 1, 2, 2, 1, 1, 0, 0, 0), 180, 180, 220, 2, 60),
-    CLASSICAL("CLASSICAL", "古典", "两端微扬、中频平直，还原声场", intArrayOf(2, 1, 0, 0, 0, 0, 1, 2, 2, 1), 120, 140, 280, 3, 60),
-    ELECTRONIC("ELECTRONIC", "电子", "强低音配合亮高频，适合电音", intArrayOf(5, 4, 2, 0, -1, 1, 3, 5, 4, 3), 620, 80, 200, 0, 150),
-    VOCAL("VOCAL", "人声", "突出 500Hz~4kHz 人声频段", intArrayOf(0, 0, 1, 3, 4, 4, 3, 1, 0, 0), 100, 320, 60, 1, 90),
-    BASS("BASS", "重低音", "极强低频，适合电子与嘻哈", intArrayOf(7, 6, 4, 1, 0, 0, 0, 0, 0, 0), 850, 60, 40, 0, 120),
-    HEADPHONE("HEADPHONE", "耳机", "修正耳机头中效应，声场更开阔", intArrayOf(1, 0, -1, 0, 1, 2, 2, 1, 0, 0), 160, 160, 420, 2, 80),
-    LIVE("LIVE", "现场", "大厅混响，模拟演唱会氛围", intArrayOf(2, 1, 0, 0, 0, 1, 2, 3, 3, 2), 240, 120, 300, 4, 110),
-    ACG("ACG", "纯净 ACG", "人声与乐器分离度更高，高频通透", intArrayOf(1, 0, 0, 1, 2, 3, 3, 2, 1, 0), 140, 280, 180, 1, 95),
-    HIPHOP("HIPHOP", "嘻哈", "强劲节奏感，低频厚实", intArrayOf(6, 5, 3, 1, 0, 0, 1, 2, 2, 1), 720, 140, 120, 0, 130);
+    POP("POP", "流行", "低频微升、高频提亮，适合流行乐", intArrayOf(3, 2, 1, 0, 1, 3, 3, 2, 1, 0), 380, 220, 180, 1, 120),
+    ROCK("ROCK", "摇滚", "强化低频与高频，中频略凹", intArrayOf(5, 4, 2, -1, -2, 2, 4, 5, 4, 3), 620, 160, 300, 1, 170),
+    JAZZ("JAZZ", "爵士", "中频温暖，高频柔和不刺耳", intArrayOf(3, 2, 2, 3, 3, 2, 2, 1, 0, 0), 300, 300, 340, 2, 90),
+    CLASSICAL("CLASSICAL", "古典", "两端微扬、中频平直，还原声场", intArrayOf(3, 2, 1, 0, 0, 0, 2, 3, 3, 2), 220, 220, 420, 3, 90),
+    ELECTRONIC("ELECTRONIC", "电子", "强低音配合亮高频，适合电音", intArrayOf(7, 6, 3, 0, -1, 2, 4, 7, 6, 5), 880, 140, 320, 0, 220),
+    VOCAL("VOCAL", "人声", "突出 500Hz~4kHz 人声频段", intArrayOf(0, 0, 2, 5, 6, 6, 5, 2, 0, 0), 180, 500, 100, 1, 120),
+    BASS("BASS", "重低音", "极强低频，适合电子与嘻哈", intArrayOf(10, 9, 6, 2, 0, 0, 0, 0, 0, 0), 1000, 80, 60, 0, 160),
+    HEADPHONE("HEADPHONE", "耳机", "修正耳机头中效应，声场更开阔", intArrayOf(2, 1, -1, 0, 2, 3, 3, 2, 1, 0), 260, 240, 560, 2, 110),
+    LIVE("LIVE", "现场", "大厅混响，模拟演唱会氛围", intArrayOf(3, 2, 1, 0, 0, 2, 3, 4, 4, 3), 360, 180, 420, 4, 150),
+    ACG("ACG", "纯净 ACG", "人声与乐器分离度更高，高频通透", intArrayOf(2, 1, 1, 2, 3, 4, 4, 3, 2, 1), 220, 400, 260, 1, 130),
+    HIPHOP("HIPHOP", "嘻哈", "强劲节奏感，低频厚实", intArrayOf(8, 7, 4, 2, 0, 0, 1, 3, 3, 2), 980, 200, 180, 0, 170);
 
     companion object {
         fun from(key: String?): ViperPreset = values().find { it.key == key } ?: ORIGINAL
@@ -80,12 +81,12 @@ enum class CarPreset(
     val surround: Int,
     val loudnessMb: Int
 ) {
-    CITY("CITY", "城市通勤", "中频清晰、低音适中，适合市区低速", intArrayOf(2, 1, 1, 2, 3, 3, 2, 1, 0, 0), 260, 220, 120, 100),
-    HIGHWAY("HIGHWAY", "高速巡航", "加强低音与中频补偿风噪，人声更突出", intArrayOf(4, 3, 2, 2, 4, 4, 3, 2, 1, 0), 480, 300, 100, 180),
-    NIGHT("NIGHT", "夜间驾驶", "柔和高低频，避免疲劳与刺耳", intArrayOf(2, 2, 1, 1, 2, 2, 1, 0, -1, -1), 200, 180, 160, 70),
-    ALL_SEATS("ALL_SEATS", "全车共享", "拓宽声场、提升高频，照顾乘客", intArrayOf(3, 2, 1, 1, 2, 3, 4, 4, 3, 2), 300, 160, 360, 120),
-    ACG("ACG", "纯净 ACG", "高频通透、人声清晰，适合长途", intArrayOf(1, 1, 0, 1, 2, 3, 3, 2, 1, 0), 220, 260, 200, 95),
-    LIVE("LIVE", "现场 Live", "大厅感环绕，适合摇滚与演唱会", intArrayOf(3, 2, 1, 0, 1, 2, 3, 4, 3, 2), 380, 140, 340, 130);
+    CITY("CITY", "城市通勤", "中频清晰、低音适中，适合市区低速", intArrayOf(3, 2, 1, 2, 4, 4, 3, 2, 1, 0), 420, 340, 220, 150),
+    HIGHWAY("HIGHWAY", "高速巡航", "加强低音与中频补偿风噪，人声更突出", intArrayOf(6, 4, 3, 2, 5, 5, 4, 3, 2, 1), 720, 420, 200, 260),
+    NIGHT("NIGHT", "夜间驾驶", "柔和高低频，避免疲劳与刺耳", intArrayOf(3, 2, 1, 1, 3, 3, 2, 1, 0, -1), 320, 280, 260, 110),
+    ALL_SEATS("ALL_SEATS", "全车共享", "拓宽声场、提升高频，照顾乘客", intArrayOf(4, 3, 2, 1, 3, 4, 5, 5, 4, 3), 480, 260, 520, 180),
+    ACG("ACG", "纯净 ACG", "高频通透、人声清晰，适合长途", intArrayOf(2, 2, 1, 2, 3, 4, 4, 3, 2, 1), 360, 380, 340, 140),
+    LIVE("LIVE", "现场 Live", "大厅感环绕，适合摇滚与演唱会", intArrayOf(5, 3, 2, 1, 2, 3, 4, 5, 4, 3), 620, 240, 480, 190);
 
     companion object {
         fun from(key: String?): CarPreset = values().find { it.key == key } ?: CITY
@@ -94,10 +95,10 @@ enum class CarPreset(
 
 /** 车内声场聚焦位置（对应车载 APP 的"驾驶座/副驾"模式）。 */
 enum class CarSeat(val key: String, val label: String, val surround: Int, val reverb: Short) {
-    DRIVER("DRIVER", "驾驶位", 90, 0),
-    PASSENGER("PASSENGER", "副驾驶", 90, 0),
-    FRONT("FRONT", "前排", 180, 1),
-    ALL("ALL", "全车", 360, 2);
+    DRIVER("DRIVER", "驾驶位", 160, 0),
+    PASSENGER("PASSENGER", "副驾驶", 160, 0),
+    FRONT("FRONT", "前排", 280, 2),
+    ALL("ALL", "全车", 420, 3);
 
     companion object {
         fun from(key: String?): CarSeat = values().find { it.key == key } ?: DRIVER
@@ -193,8 +194,8 @@ data class SoundEffectState(
                 SoundMode.CAR -> car.surround
                 SoundMode.OFF -> 0
             }
-            // 车载声场聚焦会覆盖环绕强度（驾驶位/副驾/前排/全车）
-            return if (mode == SoundMode.CAR) carSeat.surround else base
+            // 车载声场聚焦在预设环绕基础上叠加，而不是覆盖；这样换预设和换座位都能听出变化
+            return if (mode == SoundMode.CAR) (base + carSeat.surround).coerceIn(0, STRENGTH_MAX) else base
         }
 
     val effectiveReverb: Short
