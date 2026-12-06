@@ -23,6 +23,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -115,6 +116,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -197,17 +199,24 @@ private fun TopTextButton(
     // 紧凑模式：竖屏顶栏用胶囊按钮
     compact: Boolean = false,
     // 主操作强调（如音乐列表）：实心强调色；false 为浅色描边胶囊
-    emphasized: Boolean = false
+    emphasized: Boolean = false,
+    // 滑动切换时的当前高亮项：主色描边 + 淡主色底，避免与实心主按钮混淆
+    highlighted: Boolean = false
 ) {
     // 竖屏胶囊：主按钮用 primary 实心 + onPrimary 文字；其余低对比描边
     val pillBg = when {
         compact && emphasized -> MaterialTheme.colorScheme.primary
+        compact && highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
         compact -> MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
     }
-    val pillBorder = if (compact && !emphasized)
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)) else null
+    val pillBorder = when {
+        compact && highlighted -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+        compact && !emphasized -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
+        else -> null
+    }
     val resolvedColor = if (compact && emphasized) MaterialTheme.colorScheme.onPrimary
+    else if (compact && highlighted) MaterialTheme.colorScheme.primary
     else color ?: if (active) MaterialTheme.colorScheme.primary
     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
     val pad = if (compact) 11.dp else horizontalPadding
@@ -994,6 +1003,32 @@ private fun PhonePlayerScreen(
         .ifBlank { "音频" }
         .uppercase()
 
+    // 竖屏：原「更多」下拉菜单改为顶栏一排按钮；左右滑动内容区只切换当前高亮按钮，不自动跳转。
+    var activeMoreIndex by remember { mutableStateOf(0) }
+    val moreActions = listOf(
+        "网络音乐源" to { onOpenSources() },
+        "音乐去重" to { onOpenDedupe() },
+        "歌曲信息" to { showDetails = true },
+        "重新匹配封面" to { playerVm.refreshCover(song) },
+        (if (song.isFavorite) "取消收藏" else "收藏") to { playerVm.toggleFavorite(song) },
+        "下载歌词" to {
+            tab = PlayerTab.LYRICS
+            showLyrics = true
+            playerVm.searchLyrics(song)
+        },
+        "歌词 -0.5s" to { playerVm.adjustLyricsOffset(-500L) },
+        "歌词 +0.5s" to { playerVm.adjustLyricsOffset(500L) },
+        "播放队列" to { showQueue = true },
+        "加入列表" to { showPlaylist = true },
+        "缓存本曲" to { playerVm.cacheCurrentSong() },
+        "缓存列表" to { playerVm.cacheQueue() },
+        "睡眠定时" to { showSleep = true }
+    )
+    val topButtonScroll = rememberScrollState()
+    LaunchedEffect(activeMoreIndex) {
+        topButtonScroll.animateScrollTo(activeMoreIndex * 108)
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier
@@ -1001,9 +1036,9 @@ private fun PhonePlayerScreen(
                 .background(backdrop)
                 .statusBarsPadding()
         ) {
-                // 顶部：下拉收起 + 文字标签（下划线选中）+ 搜索/信息/更多
+                // 顶部：收起箭头 + 常用按钮 + 原「更多」菜单摊平成按钮
                 Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 2.dp),
+                    Modifier.fillMaxWidth().horizontalScroll(topButtonScroll).padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                 // 收起箭头：圆形胶囊背景，与右侧按钮视觉语言统一
@@ -1034,94 +1069,15 @@ private fun PhonePlayerScreen(
                 TopTextButton("音效", onOpenSound, compact = true)
                 Spacer(Modifier.width(7.dp))
                 TopTextButton("设置", { onOpenSettings() }, compact = true)
-                Spacer(Modifier.width(7.dp))
-                Box {
-                    TopTextButton("更多", { showMore = true }, compact = true)
-                    DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
-                        // 导航
-                        DropdownMenuItem(
-                            text = { Text("网络音乐源") },
-                            leadingIcon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                            onClick = { showMore = false; onOpenSources() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("音乐去重") },
-                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null) },
-                            onClick = { showMore = false; onOpenDedupe() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("设置") },
-                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                            onClick = { showMore = false; onOpenSettings() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("音乐列表") },
-                            leadingIcon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
-                            onClick = { showMore = false; onOpenLibrary() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("歌曲信息") },
-                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
-                            onClick = { showDetails = true; showMore = false }
-                        )
-                        HorizontalDivider()
-                        // 本曲 / 歌词 / 封面
-                        DropdownMenuItem(
-                            text = { Text("重新匹配封面") },
-                            onClick = { playerVm.refreshCover(song); showMore = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (song.isFavorite) "取消收藏" else "收藏") },
-                            leadingIcon = {
-                                Icon(
-                                    if (song.isFavorite) Icons.Default.Favorite
-                                    else Icons.Default.FavoriteBorder,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = { playerVm.toggleFavorite(song); showMore = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("下载歌词") },
-                            onClick = {
-                                tab = PlayerTab.LYRICS
-                                showLyrics = true
-                                playerVm.searchLyrics(song)
-                                showMore = false
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("歌词 -0.5s") },
-                            onClick = { playerVm.adjustLyricsOffset(-500L); showMore = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("歌词 +0.5s") },
-                            onClick = { playerVm.adjustLyricsOffset(500L); showMore = false }
-                        )
-                        HorizontalDivider()
-                        // 队列与缓存
-                        DropdownMenuItem(
-                            text = { Text("播放队列") },
-                            onClick = { showQueue = true; showMore = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("加入列表") },
-                            onClick = { showPlaylist = true; showMore = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("缓存本曲") },
-                            onClick = { playerVm.cacheCurrentSong(); showMore = false }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("缓存列表") },
-                            onClick = { playerVm.cacheQueue(); showMore = false }
-                        )
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("睡眠定时") },
-                            onClick = { showSleep = true; showMore = false }
-                        )
-                    }
+                // 原「更多」菜单项全部摊平为顶栏按钮，左右滑动内容区只切换高亮
+                moreActions.forEachIndexed { index, action ->
+                    Spacer(Modifier.width(7.dp))
+                    TopTextButton(
+                        action.first,
+                        action.second,
+                        compact = true,
+                        highlighted = index == activeMoreIndex
+                    )
                 }
             }
 
@@ -1153,6 +1109,28 @@ private fun PhonePlayerScreen(
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(horizontal = 10.dp, vertical = 2.dp)
+                .pointerInput(moreActions.size) {
+                    var accumulated = 0f
+                    var switched = false
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            accumulated = 0f
+                            switched = false
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            accumulated += dragAmount
+                            if (!switched && kotlin.math.abs(accumulated) > 48f) {
+                                activeMoreIndex = if (dragAmount < 0f) {
+                                    (activeMoreIndex + 1) % moreActions.size
+                                } else {
+                                    (activeMoreIndex - 1 + moreActions.size) % moreActions.size
+                                }
+                                switched = true
+                            }
+                        }
+                    )
+                }
             Box(contentModifier, contentAlignment = Alignment.Center) {
                 when (tab) {
                     PlayerTab.COVER -> {                        // 封面 + 歌词整合视图：上半封面（缩小让出空间），下半滚动歌词
