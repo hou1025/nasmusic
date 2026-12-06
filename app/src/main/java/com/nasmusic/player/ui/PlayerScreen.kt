@@ -951,7 +951,7 @@ private fun PhonePlayerScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.32f))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.10f))
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1066,7 +1066,7 @@ private fun PhonePlayerScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.32f))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.10f))
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1169,7 +1169,7 @@ private fun PhonePlayerScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.32f))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.10f))
             ) {
                 // 歌名与标签：居中，展示我们自己的来源/格式信息
                 Column(
