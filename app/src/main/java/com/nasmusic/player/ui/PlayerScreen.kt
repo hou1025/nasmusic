@@ -286,7 +286,12 @@ private fun TopTextButton(
         border = pillBorder,
         modifier = modifier
             .height(if (compact) 36.dp else minHeight)
-            .clickable(onClick = onClick)
+            // 顶栏按钮不显示系统默认的灰色按压/焦点方块，保持胶囊底色干净
+            .clickable(
+                onClick = onClick,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            )
     ) {
         Box(
             Modifier.fillMaxSize().padding(horizontal = pad),
@@ -1107,14 +1112,18 @@ private fun PhonePlayerScreen(
 
             // 中间内容区：五个面板与顶栏按钮一一对应，左右滑动切换，菜单（顶栏）保持不动。
             // 面板 0 = 音乐列表；1 搜索 / 2 音源 / 3 音效 / 4 设置。虚拟页取模实现首尾循环。
-            val contentModifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-            HorizontalPager(
-                state = pagerState,
-                modifier = contentModifier,
-                verticalAlignment = Alignment.Top
-            ) { virtualPage ->
+            // 外层 Box 负责上下渐隐：列表卡片淡出到页面底色，与顶栏、底部播控自然衔接。
+            val fadeColors = LocalAppBackdropColors.current
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.Top
+                ) { virtualPage ->
                 val page = ((virtualPage % 5) + 5) % 5
                 when (page) {
                     0 -> {
@@ -1160,7 +1169,32 @@ private fun PhonePlayerScreen(
                         onOpenSound = { goPane(3) },
                         onOpenDedupe = onOpenDedupe
                     )
+                    }
                 }
+                // 顶部渐隐：内容从顶栏下方淡入，不再出现硬切边
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(fadeColors.top, Color.Transparent)
+                            )
+                        )
+                )
+                // 底部渐隐：列表/歌词在播控区后淡出，避免文字叠在一起
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(72.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, fadeColors.bottom)
+                            )
+                        )
+                )
             }
 
             // 底部播放区：半透明玻璃背景，歌词/封面可透出，播控内容保持原样

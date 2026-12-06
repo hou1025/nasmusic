@@ -7,9 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -85,27 +87,41 @@ fun NasSourcesSection(
     }
 
     Column(Modifier.fillMaxWidth()) {
+        // 数量提示单独一行：窄屏下不再被三个操作按钮挤压成竖排文字
+        Text(
+            "共 ${sources.size} 个网络源",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                "共 ${sources.size} 个网络源",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { goFnosLogin("") }) {
-                Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(" 飞牛登录")
+            TextButton(
+                onClick = { goFnosLogin("") },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("飞牛登录", style = MaterialTheme.typography.labelMedium)
             }
-            TextButton(onClick = { goOnlineLogin("") }) {
-                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(" 在线音乐源")
+            TextButton(
+                onClick = { goOnlineLogin("") },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("在线音乐源", style = MaterialTheme.typography.labelMedium)
             }
-            TextButton(onClick = { showAdd = true }) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(" 添加网络源")
+            TextButton(
+                onClick = { showAdd = true },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("添加网络源", style = MaterialTheme.typography.labelMedium)
             }
         }
 
