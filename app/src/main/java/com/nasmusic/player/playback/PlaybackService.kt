@@ -5,6 +5,8 @@ package com.nasmusic.player.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.PowerManager
 import android.os.Handler
@@ -75,6 +77,16 @@ class PlaybackService : MediaSessionService() {
     /** 串行化音效链的 attach/apply，避免多次设置变更并发时旧状态覆盖新状态。 */
     private val effectMutex = kotlinx.coroutines.sync.Mutex()
 
+    /** 插拔耳机 / 蓝牙连接变化时重新提交音效，切换外放优化与耳机模式。 */
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
+            submitEffectChain(currentSoundEffect)
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
+            submitEffectChain(currentSoundEffect)
+        }
+    }
+
     /**
      * 统一提交音效配置。必须串行执行：同一 session 只更新参数，不重建效果器；
      * 若并发调用，后到的旧状态可能覆盖用户刚选的新预设，表现为「切了没变化」。
@@ -133,9 +145,11 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         container = AppContainer.get(this)
 
-        // 自定义 NAS 数据源交给 DefaultDataSource 兜底处理 nas:// scheme
+        // 自定义 NAS 数据源交给 DefaultDataSource 兜底处理 nas:// scheme；
+        // 外层再包一层 ResolvingDataSource，为在线直链注入解析阶段拿到的 Referer/UA，
+        // 否则网易云外链等要求来源校验的直链会报 Source error。
         val upstream = NasDataSourceFactory(container.nasRepository)
-        val dataSourceFactory = DefaultDataSource.Factory(this, upstream)
+        val dataSourceFactory = OnlinePlaybackDataSourceFactory(this, upstream)
 
         // 缓冲策略：起播速度优先。
         // 旧值 minBuffer=30s / bufferForPlayback=1.2s / afterRebuffer=4s，
@@ -157,6 +171,9 @@ class PlaybackService : MediaSessionService() {
         // 之前靠 onAudioSessionIdChanged 回调时 AudioTrack 已经存在，部分机型上
         // 此时才创建的 AudioEffect 不会进入当前播放链路 → 切任何音效都没声音变化。
         val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        runCatching {
+            audioManager.registerAudioDeviceCallback(audioDeviceCallback, Handler(Looper.getMainLooper()))
+        }
         val effectSession = runCatching { audioManager.generateAudioSessionId() }
             .getOrDefault(C.AUDIO_SESSION_ID_UNSET)
         if (effectSession != C.AUDIO_SESSION_ID_UNSET) effectSessionId = effectSession
@@ -219,6 +236,10 @@ class PlaybackService : MediaSessionService() {
         saveState()
         releaseWakeLock()
         soundSettingsJob?.cancel()
+        runCatching {
+            (getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+                .unregisterAudioDeviceCallback(audioDeviceCallback)
+        }
         effectChain.release()
         scope.cancel()
         mediaSession?.release()

@@ -1,19 +1,41 @@
 package com.nasmusic.player.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,11 +50,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.nasmusic.player.core.OnlineTrack
 import com.nasmusic.player.core.Song
+import com.nasmusic.player.core.WEB_MUSIC_SOURCES
+import com.nasmusic.player.core.formatDuration
+import com.nasmusic.player.core.qualityLabel
+import com.nasmusic.player.core.qualityRank
 
-/** 顶部搜索框输入时显示的浮层结果；本地音乐与已入库的 NAS 音乐统一检索。 */
+/**
+ * 顶部搜索框输入时显示的统一结果浮层：
+ * 1) 本地文件与当前曲库（含已入库 NAS 歌曲）；
+ * 2) 八大公开在线音乐源聚合搜索，支持无损优先与搜索结果直接下载。
+ *
+ * 点击任一结果只开始播放，不关闭/切换界面，留在搜索页便于连续试听。
+ * onPicked 保留但不再在点击结果时触发（返回/关闭由各入口自己的返回按钮负责）。
+ */
 @Composable
 fun SearchResultsPanel(
     vm: MainViewModel,
@@ -43,6 +82,10 @@ fun SearchResultsPanel(
     val state by playerVm.state.collectAsStateWithLifecycle()
     val query by vm.query.collectAsStateWithLifecycle()
     val history by vm.searchHistory.collectAsStateWithLifecycle()
+    val webResults by vm.webSearchResults.collectAsStateWithLifecycle()
+    val webSourceKeys by vm.webSourceKeys.collectAsStateWithLifecycle()
+    val downloading by vm.downloading.collectAsStateWithLifecycle()
+    val startingTrackId by vm.startingTrackId.collectAsStateWithLifecycle()
     var addTarget by remember { mutableStateOf<Song?>(null) }
     var editTarget by remember { mutableStateOf<Song?>(null) }
 
@@ -88,23 +131,20 @@ fun SearchResultsPanel(
             }
             return@Column
         }
-        Text(
-            if (results.isEmpty()) "没有找到匹配的歌曲" else "找到 ${results.size} 首 · 点击即可播放",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-        )
-        if (results.isEmpty()) {
-            Box(Modifier.weight(1f)) { EmptyState("换个关键词试试，或检查扫描过滤规则") }
-        } else {
-            LazyColumn(Modifier.weight(1f)) {
-                items(results, key = { it.id }) { song ->
+
+        // 全局按音质降序：无损(FLAC) > 320K > 192K > 128K > 未知；
+        // 同档位内保留各音源返回的相关性顺序（sortedByDescending 为稳定排序）。
+        val onlineTracks = webResults.outcomes.flatMap { it.tracks }
+            .sortedByDescending { qualityRank(it.maxQuality) }
+
+        LazyColumn(Modifier.weight(1f)) {
+            items(results, key = { "local:${it.id}" }) { song ->
                     SongRow(
                         song = song,
                         playing = state.currentSong?.id == song.id,
                         onClick = {
+                            // 点击后留在搜索界面，便于连续试听；不切回播放页/音乐面板
                             playerVm.playSongs(results, results.indexOf(song))
-                            onPicked?.invoke()
                         },
                         trailing = {
                             SongOptionsMenu(
@@ -116,7 +156,48 @@ fun SearchResultsPanel(
                             )
                         }
                     )
+            }
+
+            item { Spacer(Modifier.height(8.dp)) }
+            item {
+                // 音源胶囊横向滚动，避免长名称（ccMixter）被挤压成竖排或越界
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    WEB_MUSIC_SOURCES.forEach { info ->
+                        val selected = info.key.key in webSourceKeys
+                        FilterChip(
+                            selected = selected,
+                            onClick = { vm.toggleWebSource(info.key.key) },
+                            label = {
+                                Text(
+                                    info.key.shortName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            modifier = Modifier.padding(end = 6.dp).widthIn(min = 76.dp)
+                        )
+                    }
                 }
+            }
+            // 在线结果与末尾状态小字均按用户要求处理：结果保留，所有提示性文字不显示。
+            items(onlineTracks, key = { "web:${it.uid}" }) { track ->
+                OnlineTrackRow(
+                    track = track,
+                    progress = downloading[track.songId],
+                    playing = state.currentSong?.id == track.songId,
+                    starting = startingTrackId == track.songId,
+                    onClick = {
+                        // 点击后留在搜索界面，便于连续试听；不切回播放页/音乐面板
+                        vm.playOnlineTrack(track)
+                    },
+                    onDownload = { vm.downloadOnlineTrack(track) }
+                )
             }
         }
     }
@@ -126,5 +207,141 @@ fun SearchResultsPanel(
     }
     editTarget?.let { song ->
         EditTagsDialog(song, vm, onDismiss = { editTarget = null })
+    }
+}
+
+@Composable
+private fun OnlineTrackRow(
+    track: OnlineTrack,
+    progress: String?,
+    playing: Boolean,
+    starting: Boolean,
+    onClick: () -> Unit,
+    onDownload: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
+    // 点击反馈：按下整行轻微缩小 + 主色底加深，松手弹回；这是"点到了"的即时动画。
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "onlineRowScale"
+    )
+    // 状态底：正在准备/已经开始播放时持续高亮，与本地列表口径一致。
+    val targetBg = when {
+        pressed || starting -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        playing -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+        else -> Color.Transparent
+    }
+    val bg by animateColorAsState(targetBg, tween(180), label = "onlineRowBg")
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+            .scale(scale)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable(onClick = onClick, interactionSource = interaction, indication = null)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (track.coverUrl.isNotBlank()) {
+                AsyncImage(
+                    model = track.coverUrl,
+                    contentDescription = "专辑封面",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                )
+            } else {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer)
+                )
+            }
+            // 准备播放中：封面盖半透明层 + 旋转指示器，明确"正在开始播放"。
+            if (starting) {
+                Box(
+                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            } else if (playing) {
+                // 已开始播放：封面叠一个轻微跳动的播放指示条，持续反馈。
+                PlayingBars(modifier = Modifier.size(26.dp))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                track.title,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (playing || starting) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                listOf(track.artistText, track.source.shortName, qualityLabel(track.maxQuality))
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            formatDuration(track.durationSec * 1000L),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        IconButton(onClick = onDownload, enabled = progress == null) {
+            if (progress == null) {
+                Icon(Icons.Default.Download, contentDescription = "下载到本地", modifier = Modifier.size(20.dp))
+            } else {
+                Text(progress, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+/** 播放中封面指示：三根循环跳动的竖条，纯装饰，不含任何文字提示。 */
+@Composable
+private fun PlayingBars(modifier: Modifier = Modifier) {
+    val infinite = rememberInfiniteTransition(label = "playingBars")
+    val phase by infinite.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(520, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "playingBarPhase"
+    )
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            listOf(0.55f, 1f, 0.72f).forEachIndexed { i, ratio ->
+                Box(
+                    Modifier
+                        .padding(horizontal = 1.dp)
+                        .width(3.dp)
+                        .height((18 * ratio * (if (i == 1) phase else 1f)).dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(MaterialTheme.colorScheme.onPrimary)
+                )
+            }
+        }
     }
 }

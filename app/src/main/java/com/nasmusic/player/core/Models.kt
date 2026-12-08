@@ -33,7 +33,8 @@ data class Song(
     val channels: Int = 0,
     val isFavorite: Boolean = false
 ) {
-    val isNas: Boolean get() = sourceType != SourceType.LOCAL
+    /** 仅 NAS 类音源需要缓存/私有 URI 重写；在线直链与本地文件都不属于 NAS。 */
+    val isNas: Boolean get() = sourceType in setOf(SourceType.SMB, SourceType.WEBDAV, SourceType.FNOS)
     val sourceLabel: String
         get() = when (sourceType) {
             SourceType.LOCAL -> "本地"
@@ -67,7 +68,10 @@ fun Song.toMediaItem(playbackUri: String = uri): MediaItem {
         .setMediaId(id)
         .setUri(Uri.parse(playbackUri))
         .setMediaMetadata(metadata)
-    if (mimeType.isNotBlank()) builder.setMimeType(mimeType)
+    // 在线直链不强制 MIME：音源返回的格式标记常与实际封装不符（如酷我标 flac 实为带
+    // ID3 头的 flac），强行设 audio/flac 会让 ExoPlayer 跳过嗅探、选错 Extractor 并报
+    // Source error。交给 ExoPlayer 按内容嗅探最稳。本地/NAS 曲库 mimeType 准确，保留。
+    if (mimeType.isNotBlank() && sourceType != SourceType.ONLINE) builder.setMimeType(mimeType)
     return builder.build()
 }
 

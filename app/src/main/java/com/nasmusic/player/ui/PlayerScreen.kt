@@ -131,6 +131,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -194,38 +195,106 @@ private fun TabLabel(label: String, active: Boolean, onClick: () -> Unit) {
  *
  * 竖屏 compact 模式的视觉规范：
  *  - 胶囊外形（50% 圆角）、统一高度，替代原来零散的灰色小方块；
- *  - emphasized=true 的主操作（音乐列表）用强调色实心胶囊，形成主次层次；
- *  - 其余用低对比描边胶囊，整体清爽不抢眼。
+ *  - 任意时刻只有当前面板带柔和主色胶囊底，切换时颜色平滑过渡，不再有「第一个永远有底色」；
+ *  - 未选中用低对比描边胶囊，整体清爽不抢眼；按下时轻微缩放给出触感反馈。
  */
-/** 播放页「音乐」面板：音乐库同源歌曲列表，按拼音首字母排序，点选即播放。 */
+/**
+ * 播放页「音乐」面板：与音乐库「歌曲」Tab 同源，顶部带来源筛选行（全部/网络音乐源/本地音乐），
+ * 按拼音首字母排序，点选即播放。筛选状态与列表滚动位置由外部持有，切换面板后不丢失。
+ */
 @Composable
 private fun PlayerMusicListPanel(
     songs: List<Song>,
     state: PlaybackUiState,
-    playerVm: PlayerViewModel
+    playerVm: PlayerViewModel,
+    filter: Int,
+    onFilterChange: (Int) -> Unit,
+    listState: LazyListState
 ) {
     if (songs.isEmpty()) {
         Box(Modifier.fillMaxSize()) { EmptyState("暂无歌曲，请先扫描本地音乐或添加 NAS 音乐源") }
         return
     }
-    val sorted = remember(songs) {
-        songs.sortedWith(
+    val network = songs.filter { it.isNas }
+    val local = songs.filter { !it.isNas }
+    val hasNetwork = network.isNotEmpty()
+    // 没有网络源时强制回到「全部」，不显示筛选栏，本地歌曲平铺
+    val effectiveFilter = if (!hasNetwork) 0 else filter
+    val baseShown = when (effectiveFilter) {
+        1 -> network
+        2 -> local
+        else -> songs
+    }
+    val sorted = remember(baseShown) {
+        baseShown.sortedWith(
             compareBy<Song> { s ->
                 val c = com.nasmusic.player.core.Pinyin.initialLetter(s.title)
                 if (c == '#') '{' else c
             }.thenBy { it.title.lowercase() }
         )
     }
-    val listState = rememberLazyListState()
+    // 筛选栏占一个 item，字母索引需要相应偏移
+    val headerOffset = if (hasNetwork) 1 else 0
     val letterToIndex = remember(sorted) {
         sorted.mapIndexedNotNull { i, s ->
             val c = com.nasmusic.player.core.Pinyin.initialLetter(s.title)
-            if (c in 'A'..'Z') c to i else null
+            if (c in 'A'..'Z') c to (i + headerOffset) else null
         }.distinctBy { it.first }.associate { it.first to it.second }
     }
     val indexScope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            // 来源筛选行：全部 / 网络音乐源 / 本地音乐
+            if (hasNetwork) {
+                item(key = "source_filter") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val options = listOf(0 to "全部", 1 to "网络音乐源", 2 to "本地音乐")
+                        options.forEach { (value, label) ->
+                            val selected = effectiveFilter == value
+                            Surface(
+                                onClick = {
+                                    if (value != effectiveFilter) {
+                                        onFilterChange(value)
+                                        indexScope.launch { listState.scrollToItem(0) }
+                                    }
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                contentColor = if (selected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                        }
+                    }
+                }
+            }
+            if (sorted.isEmpty()) {
+                item(key = "filter_empty") {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            when (effectiveFilter) {
+                                1 -> "暂无网络音乐源歌曲"
+                                2 -> "暂无本地歌曲"
+                                else -> "暂无歌曲"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             items(sorted, key = { it.id }) { song ->
                 SongRow(
                     song = song,
@@ -257,27 +326,40 @@ private fun TopTextButton(
     color: Color? = null,
     // 紧凑模式：竖屏顶栏用胶囊按钮
     compact: Boolean = false,
-    // 主操作强调（如音乐列表）：实心强调色；false 为浅色描边胶囊
-    emphasized: Boolean = false,
-    // 滑动切换时的当前高亮项：主色描边 + 淡主色底，避免与实心主按钮混淆
+    // 当前面板：只有它带柔和主色胶囊底，任何时刻仅一个按钮有底色
     highlighted: Boolean = false
 ) {
-    // 竖屏胶囊：主按钮用 primary 实心 + onPrimary 文字；其余低对比描边
-    val pillBg = when {
-        compact && emphasized -> MaterialTheme.colorScheme.primary
-        compact && highlighted -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-        compact -> MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
+    // 顶栏胶囊：当前项柔和主色底 + 主色文字，未选中透明底 + 细描边。
+    // 用 animateColorAsState 让滑动切换时底色平滑过渡，不再瞬间跳变。
+    val targetBg = when {
+        compact && highlighted -> scheme.primary.copy(alpha = 0.16f)
+        compact -> Color.Transparent
+        highlighted -> scheme.primaryContainer.copy(alpha = 0.5f)
+        else -> scheme.surfaceVariant.copy(alpha = 0.35f)
     }
-    val pillBorder = when {
-        compact && highlighted -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-        compact && !emphasized -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
-        else -> null
+    val pillBg by animateColorAsState(targetBg, tween(220), label = "pillBg")
+    val targetText = when {
+        compact && highlighted -> scheme.primary
+        compact -> scheme.onSurface.copy(alpha = 0.78f)
+        highlighted -> scheme.primary
+        else -> color ?: if (active) scheme.primary else scheme.onSurface.copy(alpha = 0.88f)
     }
-    val resolvedColor = if (compact && emphasized) MaterialTheme.colorScheme.onPrimary
-    else if (compact && highlighted) MaterialTheme.colorScheme.primary
-    else color ?: if (active) MaterialTheme.colorScheme.primary
-    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+    val resolvedColor by animateColorAsState(targetText, tween(220), label = "pillText")
+    val pillBorder = if (compact && highlighted) {
+        BorderStroke(1.dp, scheme.primary.copy(alpha = 0.55f))
+    } else if (compact) {
+        BorderStroke(1.dp, scheme.outline.copy(alpha = 0.30f))
+    } else null
+    // 按压轻微缩放，给点击一个明确的触感反馈
+    val scale by animateFloatAsState(
+        if (pressed) 0.93f else 1f,
+        spring(dampingRatio = 0.5f, stiffness = 480f),
+        label = "pillScale"
+    )
     val pad = if (compact) 11.dp else horizontalPadding
     val shape = if (compact) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
     Surface(
@@ -286,10 +368,11 @@ private fun TopTextButton(
         border = pillBorder,
         modifier = modifier
             .height(if (compact) 36.dp else minHeight)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             // 顶栏按钮不显示系统默认的灰色按压/焦点方块，保持胶囊底色干净
             .clickable(
                 onClick = onClick,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interaction,
                 indication = null
             )
     ) {
@@ -970,7 +1053,28 @@ private fun PhonePlayerScreen(
     // 封面歌词已整合同屏，两个视图都含歌词列表，始终自动跟随
     rememberLyricsAutoFollow(lyricsListState, currentLine, true)
 
+    // 五面板 Pager 状态提升到 song 判断之外：无歌/有歌共用同一实例。
+    // 此前两套 Pager 各自 remember，点搜索结果播放后 song 从 null 变有值，
+    // 无歌分支被丢弃、有歌分支新建 Pager 回到初始「音乐」页，表现为「点歌就跳转」。
+    // 共用后 song 变化只重组内容，Pager 停在用户当前所在的搜索页。
+    val paneScope = rememberCoroutineScope()
+    var musicFilter by remember { mutableStateOf(0) }
+    val musicListState = rememberLazyListState()
+    val loopPages = 5 * 1000
+    val pagerState = rememberPagerState(initialPage = loopPages / 2, pageCount = { loopPages })
+    val currentPane = pagerState.currentPage % 5
+    val goPane: (Int) -> Unit = { index ->
+        val current = pagerState.currentPage
+        var delta = index - (current % 5)
+        if (delta > 2) delta -= 5
+        if (delta < -2) delta += 5
+        paneScope.launch { pagerState.animateScrollToPage(current + delta) }
+    }
+
     if (song == null) {
+        // 无当前播放歌曲时也保留与有歌时完全一致的五面板滑动界面：
+        // 顶栏五按钮常驻高亮、左右滑动切面板、音乐面板直接显示曲库列表。
+        // 仅底部播控区替换为一条轻量提示；点列表里的歌即开始播放并切回完整播控。
         val fg = MaterialTheme.colorScheme.onSurface
         Box(Modifier.fillMaxSize()) {
             Column(
@@ -990,59 +1094,81 @@ private fun PhonePlayerScreen(
                         TopTextButton(
                             label,
                             {
-                                when (index) {
-                                    0 -> onOpenLibrary()
-                                    1 -> searchMode = true
-                                    2 -> onOpenSources()
-                                    3 -> onOpenSound()
-                                    else -> onOpenSettings()
+                                goPane(index)
+                                if (index == 0) {
+                                    paneScope.launch { musicListState.animateScrollToItem(0) }
                                 }
                             },
                             modifier = Modifier.weight(1f),
                             compact = true,
-                            highlighted = index == 0
+                            highlighted = currentPane == index
                         )
                         if (index < labels.lastIndex) Spacer(Modifier.width(4.dp))
                     }
                 }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.MusicNote,
-                        contentDescription = null,
-                        tint = fg.copy(alpha = 0.18f),
-                        modifier = Modifier.size(116.dp)
-                    )
-                }
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        "还没有播放的歌曲",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = fg
-                    )
-                    Text(
-                        "从音乐列表选一首开始，或点右上角搜索",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = fg.copy(alpha = 0.72f),
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                    Button(onClick = onOpenLibrary, modifier = Modifier.padding(top = 18.dp)) {
-                        Icon(
-                            Icons.Default.LibraryMusic,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("打开音乐列表")
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize().contentEdgeFade(),
+                        verticalAlignment = Alignment.Top
+                    ) { virtualPage ->
+                        val page = ((virtualPage % 5) + 5) % 5
+                        when (page) {
+                            0 -> {
+                                val paneSongs by vm.songs.collectAsStateWithLifecycle()
+                                val paneState by playerVm.state.collectAsStateWithLifecycle()
+                                PlayerMusicListPanel(
+                                    paneSongs, paneState, playerVm,
+                                    filter = musicFilter,
+                                    onFilterChange = { musicFilter = it },
+                                    listState = musicListState
+                                )
+                            }
+                            1 -> {
+                                val paneQuery by vm.query.collectAsStateWithLifecycle()
+                                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 2.dp)) {
+                                    AppSearchBar(
+                                        query = paneQuery,
+                                        onQueryChange = {
+                                            vm.setQuery(it)
+                                            if (it.isNotBlank()) vm.rememberSearch(it)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Box(Modifier.weight(1f)) {
+                                        if (paneQuery.isBlank()) {
+                                            EmptyState("输入歌名、歌手或专辑搜索")
+                                        } else {
+                                            SearchResultsPanel(vm, playerVm)
+                                        }
+                                    }
+                                }
+                            }
+                            2 -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                NasSourcesSection(vm, nav)
+                            }
+                            3 -> SoundEffectScreen(vm, onBack = { goPane(0) }, embedded = true)
+                            4 -> SettingsScreen(
+                                vm, playerVm, nav,
+                                onOpenSound = { goPane(3) },
+                                onOpenDedupe = onOpenDedupe
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(28.dp))
-            }
-            if (searchMode) {
-                PlayerSearchOverlay(vm, playerVm, onClose = closeSearch)
+                // 未播放时的轻量提示条，替代完整播控区；不影响列表与滑动
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "还没有播放的歌曲 · 在音乐列表点一首即可开始",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fg.copy(alpha = 0.72f)
+                    )
+                }
             }
         }
         return
@@ -1070,18 +1196,7 @@ private fun PhonePlayerScreen(
     // 面板顺序与顶栏按钮一一对应：音乐 / 搜索 / 音源 / 音效 / 设置。
     // 循环滑动：用 5×1000 个虚拟页承载，实际面板 = page % 5，初始停在整数倍（音乐页）。
     // 这样从「设置」再左滑会回到「音乐」，从「音乐」右滑会到「设置」，首尾相接。
-    val paneScope = rememberCoroutineScope()
-    val loopPages = 5 * 1000
-    val pagerState = rememberPagerState(initialPage = loopPages / 2, pageCount = { loopPages })
-    val currentPane = pagerState.currentPage % 5
-    val goPane: (Int) -> Unit = { index ->
-        val current = pagerState.currentPage
-        var delta = index - (current % 5)
-        // 取最短路径：跨边界时走相反方向，滑过的页更少、动画更自然
-        if (delta > 2) delta -= 5
-        if (delta < -2) delta += 5
-        paneScope.launch { pagerState.animateScrollToPage(current + delta) }
-    }
+    // Pager 状态在无歌分支之前已统一创建，点歌播放后不会重建、不会跳回音乐页。
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -1103,10 +1218,15 @@ private fun PhonePlayerScreen(
                     paneLabels.forEachIndexed { index, label ->
                         TopTextButton(
                             label,
-                            { goPane(index) },
+                            {
+                                goPane(index)
+                                // 点「音乐」按钮：列表平滑回到最上面，方便从任意位置快速回到开头
+                                if (index == 0) {
+                                    paneScope.launch { musicListState.animateScrollToItem(0) }
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                             compact = true,
-                            emphasized = index == 0,
                             highlighted = currentPane == index
                         )
                         if (index < paneLabels.lastIndex) Spacer(Modifier.width(4.dp))
@@ -1115,26 +1235,7 @@ private fun PhonePlayerScreen(
 
             // 循环模式只由右下角按钮控制，重复的胶囊已移除
 
-            state.error?.let { message ->
-                Card(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
-                    )
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            message,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Row {
-                            TextButton(onClick = { playerVm.retry() }) { Text("重试") }
-                            TextButton(onClick = { playerVm.clearError() }) { Text("关闭") }
-                        }
-                    }
-                }
-            }
+            // 播放失败不再显示红色错误框：用户要求静默，不弹任何提示。
 
             // 中间内容区：五个面板与顶栏按钮一一对应，左右滑动切换，菜单（顶栏）保持不动。
             // 面板 0 = 音乐列表；1 搜索 / 2 音源 / 3 音效 / 4 设置。虚拟页取模实现首尾循环。
@@ -1155,7 +1256,12 @@ private fun PhonePlayerScreen(
                         // 面板 0：音乐列表 —— 显示与音乐库同源的歌曲列表，点选即播放
                         val paneSongs by vm.songs.collectAsStateWithLifecycle()
                         val paneState by playerVm.state.collectAsStateWithLifecycle()
-                        PlayerMusicListPanel(paneSongs, paneState, playerVm)
+                        PlayerMusicListPanel(
+                            paneSongs, paneState, playerVm,
+                            filter = musicFilter,
+                            onFilterChange = { musicFilter = it },
+                            listState = musicListState
+                        )
                     }
 
                     // 面板 1：搜索 —— 内嵌搜索框与结果，选歌后回到播放器面板
@@ -1174,7 +1280,7 @@ private fun PhonePlayerScreen(
                                 Box(Modifier.weight(1f)) { EmptyState("输入歌名、歌手或专辑搜索") }
                             } else {
                                 Box(Modifier.weight(1f)) {
-                                    SearchResultsPanel(vm, playerVm, onPicked = { goPane(0) })
+                                    SearchResultsPanel(vm, playerVm)
                                 }
                             }
                         }
@@ -1203,46 +1309,61 @@ private fun PhonePlayerScreen(
                 Modifier
                     .fillMaxWidth()
             ) {
-                // 歌名与标签：居中，展示我们自己的来源/格式信息
+                // 歌名缩小、整体下移；第二行改为显示正在播放的歌词，避免信息行挤占空间
                 Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    song.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = foreground,
-                    maxLines = 1,
-                    textAlign = TextAlign.Center
-                )
-                Row(
-                    Modifier.padding(top = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        song.artist.ifBlank { "未知歌手" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = foreground.copy(alpha = 0.80f),
-                        maxLines = 1
+                        song.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = foreground.copy(alpha = 0.92f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.width(8.dp))
-                    SourceBadge(song)
-                    Spacer(Modifier.width(6.dp))
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = foreground.copy(alpha = 0.10f),
-                        contentColor = foreground.copy(alpha = 0.72f)
-                    ) {
+                    val nowPlayingLyric = lyrics?.lines?.getOrNull(currentLine)?.text?.trim().orEmpty()
+                    if (nowPlayingLyric.isNotEmpty()) {
                         Text(
-                            formatLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            nowPlayingLyric,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = foreground.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 4.dp)
                         )
+                    } else {
+                        // 没有歌词时仍显示歌手与来源，信息不丢失
+                        Row(
+                            Modifier.padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                song.artist.ifBlank { "未知歌手" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = foreground.copy(alpha = 0.80f),
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            SourceBadge(song)
+                            Spacer(Modifier.width(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = foreground.copy(alpha = 0.10f),
+                                contentColor = foreground.copy(alpha = 0.72f)
+                            ) {
+                                Text(
+                                    formatLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
-            }
 
             // 封面与歌词已整合到上方内容区，进度条与控制区紧贴其下
 
@@ -1735,28 +1856,7 @@ private fun CarPlayerScreen(
                 }
             }
 
-            state.error?.let { message ->
-                Card(
-                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.errorContainer
-                    )
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            message,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { playerVm.retry() }) { Text("重试") }
-                        TextButton(onClick = { playerVm.clearError() }) { Text("关闭") }
-                    }
-                }
-            }
+            // 播放失败不再显示红色错误框：用户要求静默，不弹任何提示。
 
             if (song == null) {
                 Box(

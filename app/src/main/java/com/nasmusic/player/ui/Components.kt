@@ -2,8 +2,15 @@
 
 package com.nasmusic.player.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,12 +51,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -123,12 +132,29 @@ fun SongRow(
     onClick: () -> Unit,
     trailing: @Composable (() -> Unit)? = null
 ) {
-    val highlight = if (playing) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-    else Color.Transparent
     val metrics = LocalCarMetrics.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // 正在播放用主色浅底，按下时再叠一层更明显的主色底，松开平滑回落。
+    val targetBg = when {
+        pressed -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)
+        playing -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        else -> Color.Transparent
+    }
+    val highlight by animateColorAsState(targetBg, tween(150), label = "songRowBg")
+    // 点击整行时轻微缩放弹回，给出"点到了"的即时反馈（本地/在线列表口径一致）。
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessHigh
+        ),
+        label = "songRowScale"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .scale(scale)
             .heightIn(min = metrics.rowHeight)
             .padding(
                 horizontal = if (metrics.enabled) 16.dp else 12.dp,
@@ -136,7 +162,7 @@ fun SongRow(
             )
             .clip(RoundedCornerShape(14.dp))
             .background(highlight)
-            .clickable(onClick = onClick)
+            .clickable(onClick = onClick, interactionSource = interaction, indication = null)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

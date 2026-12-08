@@ -7,14 +7,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nasmusic.player.core.AppContainer
+import com.nasmusic.player.core.DEFAULT_WEB_SOURCE_KEYS
 import com.nasmusic.player.core.ViperModules
 import com.nasmusic.player.core.toEqString
 import com.nasmusic.player.core.NasSource
+import com.nasmusic.player.core.OnlineSearchBundle
+import com.nasmusic.player.core.OnlineTrack
 import com.nasmusic.player.core.ScanProgress
 import com.nasmusic.player.core.SettingsState
 import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.SourceType
 import com.nasmusic.player.core.friendlyError
+import com.nasmusic.player.core.mimeForExt
 import com.nasmusic.player.core.nasUri
 import com.nasmusic.player.core.parseNasUri
 import com.nasmusic.player.data.AudioTags
@@ -40,14 +44,21 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 /**
@@ -99,6 +110,85 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) { results, status -> results.filterConnected(status) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    // ---------- 八大在线音源聚合搜索 ----------
+    private val webSearchPrefs = context.getSharedPreferences("nasmusic_web_search", Context.MODE_PRIVATE)
+    private val _webSourceKeys = MutableStateFlow(readWebSourceKeys())
+    /** 当前启用的在线音源 key；默认六个，QQ / 酷狗可手动开启。 */
+    val webSourceKeys: StateFlow<List<String>> = _webSourceKeys.asStateFlow()
+
+    private fun readWebSourceKeys(): List<String> {
+        // v2.3.55 一次性迁移：旧配置可能漏选网易云等中文主力音源，导致中文歌搜不到。
+        // 重置为参考项目默认组合（国内五源开启，海外三源可按需开启）。
+        if (!webSearchPrefs.getBoolean("sources_reset_v355", false)) {
+            webSearchPrefs.edit()
+                .putString("sources", DEFAULT_WEB_SOURCE_KEYS.joinToString(","))
+                .putBoolean("sources_reset_v355", true)
+                .apply()
+            return DEFAULT_WEB_SOURCE_KEYS
+        }
+        val raw = webSearchPrefs.getString("sources", "") ?: ""
+        if (raw.isBlank()) return DEFAULT_WEB_SOURCE_KEYS
+        val saved = raw.split(',').map { it.trim() }.filter { it.isNotBlank() }
+        return if (saved.isEmpty()) DEFAULT_WEB_SOURCE_KEYS else saved
+    }
+
+    fun toggleWebSource(key: String) {
+        val next = if (_webSourceKeys.value.contains(key)) {
+            _webSourceKeys.value.filterNot { it == key }
+        } else {
+            _webSourceKeys.value + key
+        }
+        _webSourceKeys.value = next
+        webSearchPrefs.edit().putString("sources", next.joinToString(",")).apply()
+    }
+
+    /** 在线搜索进行中标记：由 Flow 显式维护，不再靠 keyword 比对推断。 */
+    private val _webSearching = MutableStateFlow(false)
+    val webSearching: StateFlow<Boolean> = _webSearching.asStateFlow()
+
+    /**
+     * 输入停顿后才发起网络搜索，避免每敲一个字就打八路请求。
+     *
+     * 关键：任何一次搜索异常都必须被 catch 住，否则整条 Flow 会终止，
+     * 之后无论换成哪首歌都不会再触发搜索（表现为永久「搜索中…」/0 首）。
+     */
+    val webSearchResults: StateFlow<OnlineSearchBundle> = combine(
+        _query.debounce(380),
+        _webSourceKeys
+    ) { query, sources -> query.trim() to sources }
+        .flatMapLatest { (query, sources) ->
+            callbackFlow {
+                if (query.isBlank() || sources.isEmpty()) {
+                    _webSearching.value = false
+                    trySend(OnlineSearchBundle(query, emptyList()))
+                    awaitClose { }
+                    return@callbackFlow
+                }
+                _webSearching.value = true
+                // 累积器：任一音源完成就立即把当前已到位的结果发出去，快源先上屏
+                val collected = LinkedHashMap<String, com.nasmusic.player.core.OnlineSourceOutcome>()
+                trySend(OnlineSearchBundle(query, emptyList()))
+                try {
+                    container.webMusicApi.searchAll(query, sources, limit = 20) { outcome ->
+                        synchronized(collected) {
+                            collected[outcome.source.key] = outcome
+                            trySend(
+                                OnlineSearchBundle(query, collected.values.toList())
+                            )
+                        }
+                    }
+                } catch (e: Throwable) {
+                    // 单源异常本应被 searchAll 内部吞掉；这里兜底整批失败，保住 Flow 存活
+                    trySend(OnlineSearchBundle(query, collected.values.toList()))
+                } finally {
+                    _webSearching.value = false
+                }
+                awaitClose { }
+            }
+        }
+        .catch { emit(OnlineSearchBundle(keyword = "")) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OnlineSearchBundle())
+
     private val _scan = MutableStateFlow(ScanProgress())
     val scanProgress: StateFlow<ScanProgress> = _scan.asStateFlow()
 
@@ -133,13 +223,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 预下载进度 (已完成, 总数)；null 表示当前没有预下载任务。 */
     val prefetch: StateFlow<Pair<Int, Int>?> = _prefetch.asStateFlow()
 
-    init { refreshPermissions() }
+    init {
+        refreshPermissions()
+        // 启动时补齐老曲库缺失的歌词/封面：此前只在「扫描完成后」触发，
+        // 已入库但当时预取失败（网络/限流）的歌曲永远不会重试，导致列表长期无封面无歌词。
+        // 延迟 2 秒避开启动高峰，且只在用户开启了自动下载开关时才跑。
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(2_000)
+            val s = settingsState.value
+            if (s.autoDownloadLyrics || s.autoDownloadCover) {
+                kickoffMetadataPrefetch(forceRetryFailed = true, maxItems = 40)
+            }
+        }
+    }
 
     /**
      * 扫描完成后批量补齐缺失的歌词/封面。
      * 遵循用户的自动下载开关；进度通过 prefetch 暴露；给播放让路（缓冲 < 8 秒暂停）。
      */
-    private fun kickoffMetadataPrefetch() {
+    private fun kickoffMetadataPrefetch(forceRetryFailed: Boolean = false, maxItems: Int = 0) {
         val settings = settingsState.value
         if (!settings.autoDownloadLyrics && !settings.autoDownloadCover) return
         prefetchJob?.cancel()
@@ -151,6 +253,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             prefetcher.start(
                 enableLyrics = settings.autoDownloadLyrics,
                 enableCover = settings.autoDownloadCover,
+                forceRetryFailed = forceRetryFailed,
+                maxItems = maxItems,
                 shouldYield = {
                     val st = player.state.value
                     // 没在播放，或正在播本地曲目：无需让路；
@@ -247,6 +351,99 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // 让下载的歌曲立刻作为本地曲目进入曲库，无需用户手动刷新
                     container.musicRepository.scanLocal()
                     _message.emit("已下载到本地音乐：${song.title}")
+                },
+                onFailure = { e ->
+                    if (e !is CancellationException)
+                        _message.emit("下载失败：${friendlyError(e)}")
+                }
+            )
+        }
+    }
+
+    /**
+     * 正在「准备播放」的在线曲目 id：点击瞬间即置位，真正开始播放或彻底失败后清除。
+     * UI 用它给被点中的行显示准备动画与持续高亮，解决此前"点了没反应"的观感。
+     */
+    private val _startingTrackId = MutableStateFlow<String?>(null)
+    val startingTrackId: StateFlow<String?> = _startingTrackId.asStateFlow()
+
+    /**
+     * 在线搜索结果点击播放：先解析真实直链，再把临时曲目登记到内存曲库，
+     * 这样通知栏、锁屏和播放页都能拿到标题/封面，而不需要把网络歌曲写进数据库。
+     *
+     * 关键改动：点击同步置位 startingTrackId，让列表行立即出现反馈动画；解析/缓存
+     * 走完并真正调用播放后才清除。无损直链失败时自动回落非无损音质，确保能开始播放。
+     */
+    fun playOnlineTrack(track: OnlineTrack) {
+        if (_startingTrackId.value == track.songId && player.state.value.currentSong?.id == track.songId) return
+        _startingTrackId.value = track.songId
+        viewModelScope.launch {
+            try {
+                // 在线播放不再让 ExoPlayer 直接访问网络直链：各机型 HttpDataSource 对
+                // Range/重定向/证书的兼容不一，容易报 Source error。改为先用 OkHttp
+                // 下载到私有缓存（下载链路已验证稳定），再用本地文件 URI 播放。
+                // 全程静默：解析或下载失败不弹任何提示（用户要求不显示提示词）。
+                // 无损优先，失败自动回落到最高可用音质，确保"点了就能播"。
+                val target = container.webMusicResolver.resolve(track, preferLossless = true).getOrNull()
+                    ?: container.webMusicResolver.resolve(track, preferLossless = false).getOrNull()
+                    ?: return@launch
+                val local = runCatching { container.onlinePlaybackCache.prepare(track, target) }
+                    .getOrNull() ?: return@launch
+                val song = Song(
+                    id = track.songId,
+                    title = track.title,
+                    uri = android.net.Uri.fromFile(local).toString(),
+                    sourceType = SourceType.ONLINE,
+                    artist = track.artistText,
+                    album = track.album,
+                    durationMs = track.durationSec * 1000L,
+                    sourceId = track.source.key,
+                    folder = track.source.displayName,
+                    artworkUri = track.coverUrl.ifBlank { null },
+                    mimeType = mimeForExt(target.ext),
+                    bitrate = target.bitrateKbps
+                )
+                container.musicRepository.rememberEphemeral(song)
+                player.playSongs(listOf(song))
+                // 真正开始播放（或明确失败）后再撤掉准备动画；超时兜底避免永久转圈。
+                runCatching {
+                    withTimeout(12_000) {
+                        player.state.first { st ->
+                            st.currentSong?.id == song.id && (st.isPlaying || st.error != null)
+                        }
+                    }
+                }
+            } finally {
+                if (_startingTrackId.value == track.songId) _startingTrackId.value = null
+            }
+        }
+    }
+
+    /** 在线搜索结果直接下载：无损优先，失败按音源策略自动回落到最高可用音质。 */
+    fun downloadOnlineTrack(track: OnlineTrack) {
+        if (_downloading.value.containsKey(track.songId)) {
+            emit("「${track.title}」正在下载中")
+            return
+        }
+        viewModelScope.launch {
+            _downloading.value = _downloading.value + (track.songId to "解析中")
+            val target = container.webMusicResolver.resolve(track, preferLossless = true)
+                .getOrElse { e ->
+                    _downloading.value = _downloading.value - track.songId
+                    _message.emit("下载失败：${friendlyError(e)}")
+                    return@launch
+                }
+            _downloading.value = _downloading.value + (track.songId to "准备中")
+            val result = container.webMusicDownloader.download(track, target) { done, total ->
+                val pct = if (total > 0) "${(done * 100 / total).coerceIn(0, 100)}%" else "${done / 1024}KB"
+                _downloading.value = _downloading.value + (track.songId to pct)
+            }
+            _downloading.value = _downloading.value - track.songId
+            result.fold(
+                onSuccess = {
+                    container.musicRepository.scanLocal()
+                    val quality = if (target.isLossless) "无损" else "最高音质"
+                    _message.emit("已下载${quality}到本地音乐：${track.title}")
                 },
                 onFailure = { e ->
                     if (e !is CancellationException)
@@ -1023,24 +1220,35 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         _coverOverrides.value = _coverOverrides.value + (songId to uri)
     }
 
-    /** 本地没封面时后台匹配在线封面；失败静默，播放页显示动态占位。 */
+    /** 播放时自动补齐封面：本地缓存缺失就后台下载落盘；失败静默，播放页显示动态占位。
+     *  在线曲目虽带网络 artworkUri，但那不是本地文件，离线显示不出来，同样要落盘。 */
     private fun maybeFetchCover(song: Song?) {
         if (song == null || !settingsState.value.autoDownloadCover) return
         container.coverFetcher.cached(song.id)?.let {
             setCover(song.id, it)
             return
         }
-        if (!song.artworkUri.isNullOrBlank() && !song.artworkUri.startsWith("file://")) return
+        // 已有本地封面文件的跳过；网络地址（http）不算本地封面，继续落盘。
+        val art = song.artworkUri
+        if (art != null && !art.startsWith("http") && art.isNotBlank()) return
         if (!coverAttempted.add(song.id) || !coverInFlight.add(song.id)) return
         viewModelScope.launch {
+            var ok = false
             try {
-                val uri = runCatching { container.coverFetcher.fetch(song) }.getOrNull()
+                // 在线曲目优先用自带封面地址直下（省一次图片搜索），失败再双源匹配。
+                val onlineUrl = art?.takeIf { it.startsWith("http") }
+                val uri = (if (onlineUrl != null) {
+                    runCatching { container.coverFetcher.fetchFromUrl(song, onlineUrl) }.getOrNull()
+                } else null) ?: runCatching { container.coverFetcher.fetch(song) }.getOrNull()
                 if (uri != null) {
                     container.musicRepository.setArtworkUri(song.id, uri)
                     setCover(song.id, uri)
+                    ok = true
                 }
             } finally {
                 coverInFlight.remove(song.id)
+                // 失败不标记为已尝试，下次播放这首歌时可自动重试。
+                if (!ok) coverAttempted.remove(song.id)
             }
         }
     }
@@ -1068,7 +1276,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (song == null || _lyrics.value != null) return
         if (!settingsState.value.autoDownloadLyrics) return
         if (!autoFetchAttempted.add(song.id)) return
-        viewModelScope.launch { downloadBest(song, silent = true) }
+        viewModelScope.launch {
+            val ok = downloadBest(song, silent = true)
+            // 失败不标记为已尝试，下次播放这首歌时可自动重试。
+            if (!ok) autoFetchAttempted.remove(song.id)
+        }
     }
 
     /** 手动下载：列出候选供用户挑选。 */
@@ -1124,42 +1336,44 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             LyricsSource.fromKey(settingsState.value.lyricsSource)
         )
 
-    private suspend fun downloadBest(song: Song, silent: Boolean) {
-        if (!lyricsInFlight.add(song.id)) return
+    /** @return 是否成功保存歌词，供自动下载失败后清除 attempted 标记以便重试。 */
+    private suspend fun downloadBest(song: Song, silent: Boolean): Boolean {
+        if (!lyricsInFlight.add(song.id)) return false
         _lyricsBusy.value = true
         try {
             val list = runCatching { fastCandidates(song) }
                 .getOrElse {
                     if (!silent) _message.emit("歌词下载失败：${friendlyError(it)}")
-                    return
+                    return false
                 }
             val best = container.lyricsFetcher.bestMatch(
                 list, song.title, song.artist, (song.durationMs / 1000L).toInt()
             )
             if (best == null) {
                 if (!silent) _message.emit("没有足够匹配的歌词，请手动选择")
-                return
+                return false
             }
             // 网易云歌词已在搜索阶段预取，这里通常零网络请求
             val ready = runCatching {
                 container.lyricsFetcher.prefetch(listOf(best)).firstOrNull() ?: best
             }.getOrDefault(best)
-            applyCandidate(song, ready, silent)
+            return applyCandidate(song, ready, silent)
         } finally {
             _lyricsBusy.value = false
             lyricsInFlight.remove(song.id)
         }
     }
 
-    private suspend fun applyCandidate(song: Song, candidate: LyricCandidate, silent: Boolean) {
+    /** @return 是否成功保存歌词。 */
+    private suspend fun applyCandidate(song: Song, candidate: LyricCandidate, silent: Boolean): Boolean {
         val text = runCatching { container.lyricsFetcher.fetch(candidate) }
             .getOrElse {
                 if (!silent) _message.emit("歌词获取失败：${friendlyError(it)}")
-                return
+                return false
             }
         if (text.isNullOrBlank()) {
             if (!silent) _message.emit("该结果没有可用歌词")
-            return
+            return false
         }
         val uri = container.lyricsStore.save(song.id, text)
         container.musicRepository.setLyricsUri(song.id, uri)
@@ -1170,6 +1384,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         // 歌词落盘后顺带把封面也存下来：用户主动下载时不受「自动下载封面」开关限制，
         // 后台自动下载则遵循开关；封面失败完全静默，不影响歌词已经保存成功。
         downloadCoverAlongside(song, candidate, respectSetting = silent)
+        return true
     }
 
     /**

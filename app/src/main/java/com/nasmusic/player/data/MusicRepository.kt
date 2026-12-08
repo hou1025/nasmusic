@@ -42,6 +42,19 @@ class MusicRepository(
 
     private val resolver get() = context.contentResolver
 
+    /**
+     * 在线搜索结果的临时曲目表：解析出的直链只存在于内存，不写数据库。
+     * 播放控制器按 mediaId 回查歌曲时，这里作为数据库之外的补充来源。
+     */
+    private val ephemeralSongs = java.util.concurrent.ConcurrentHashMap<String, Song>()
+
+    fun rememberEphemeral(song: Song) {
+        ephemeralSongs[song.id] = song
+        if (ephemeralSongs.size > 200) {
+            ephemeralSongs.keys.take(ephemeralSongs.size - 200).forEach { ephemeralSongs.remove(it) }
+        }
+    }
+
     private val filterFlow: Flow<LibraryFilterState> = settings.settings
         .map { it.libraryFilter() }
         .distinctUntilChanged()
@@ -97,8 +110,12 @@ class MusicRepository(
     fun byFolder(folder: String): Flow<List<Song>> = allSongs.map { list -> list.filter { it.folder == folder } }
 
     suspend fun getById(id: String): Song? = withContext(Dispatchers.IO) {
-        val row = dao.byId(id) ?: return@withContext null
-        row.toSong().takeIf { it.isAllowedBy(settings.snapshot().libraryFilter()) }
+        val row = dao.byId(id)
+        if (row != null) {
+            return@withContext row.toSong().takeIf { it.isAllowedBy(settings.snapshot().libraryFilter()) }
+        }
+        // 在线搜索结果不在数据库里；播放时按内存登记项回查，保证通知栏/播放页有标题封面。
+        ephemeralSongs[id]
     }
 
     suspend fun getByIds(ids: List<String>): List<Song> = withContext(Dispatchers.IO) {

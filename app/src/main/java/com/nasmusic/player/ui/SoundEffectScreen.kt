@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +66,9 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
     // 音效硬件支持探测：在 IO 线程用临时 session 创建一遍效果器，只读取可用性。
     // 若某些项不支持，对应用户切换预设自然听不出差别，这里明确提示，避免误判为「开关坏了」。
     val context = LocalContext.current
+    // 当前输出设备：外放时音效链会自动做「低音搬移到泛音区 + 人声/响度增强」，
+    // 这里明确告知用户，避免误以为外放没效果就是坏了。
+    val outputKind = remember { AudioEffectChain.detectOutputKind(context) }
     var effectSupport by remember { mutableStateOf<AudioEffectChain.Availability?>(null) }
     LaunchedEffect(Unit) {
         effectSupport = withContext(Dispatchers.IO) {
@@ -124,6 +128,36 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
                 )
             }
 
+            Spacer(Modifier.height(8.dp))
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (outputKind.isSpeaker)
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Column(Modifier.padding(14.dp)) {
+                    Text(
+                        "当前输出：${outputKind.label}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (outputKind.isSpeaker)
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (outputKind.isSpeaker) {
+                        Text(
+                            "已启用外放优化：把低频能量搬到人耳可听的泛音区，增强人声与响度，" +
+                                "减弱外放上无效的环绕与纯低音。手机喇叭无法重现 60~200Hz，" +
+                                "想要完整低频与声场请接耳机或蓝牙。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
+            }
+
             if (viperInstalled) {
                 Spacer(Modifier.height(8.dp))
                 Card(
@@ -146,6 +180,7 @@ fun SoundEffectScreen(vm: MainViewModel, onBack: () -> Unit, embedded: Boolean =
                 val items = listOf(
                     "均衡器" to support.equalizer,
                     "低音" to support.bass,
+                    "动态低音" to support.dynamicBass,
                     "清晰度" to support.clarityViaEq,
                     "环绕" to support.surround,
                     "混响" to support.reverb,
@@ -497,15 +532,19 @@ private fun StrengthSlider(
     valueLabel: (Int) -> String = { it.toString() },
     onChange: (Int) -> Unit
 ) {
+    // 拖动期间只更新本地预览，松手才写入设置 → 避免每帧改一次效果器参数产生「咔哒」杂音。
+    // key = value：外部（预设切换/重置）改动时同步预览值。
+    var draft by remember(value) { mutableFloatStateOf(value.toFloat()) }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(valueLabel(value), style = MaterialTheme.typography.labelMedium,
+            Text(valueLabel(draft.roundToInt()), style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary)
         }
         Slider(
-            value = value.toFloat().coerceIn(min.toFloat(), max.toFloat()),
-            onValueChange = { onChange(it.roundToInt()) },
+            value = draft.coerceIn(min.toFloat(), max.toFloat()),
+            onValueChange = { draft = it },
+            onValueChangeFinished = { onChange(draft.roundToInt()) },
             valueRange = min.toFloat()..max.toFloat(),
             modifier = Modifier.fillMaxWidth()
         )
@@ -515,8 +554,12 @@ private fun StrengthSlider(
 @Composable
 private fun EqBands(effect: SoundEffectState, vm: MainViewModel) {
     val freqs = listOf("60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k")
-    val bands = effect.effectiveEqDb
-    bands.forEachIndexed { index, db ->
+    val committed = effect.effectiveEqDb
+    // 与强度滑块同理：10 段拖动期间只更新本地草稿，松手才整体提交，避免逐帧改 EQ 产生杂音。
+    // key 用已提交曲线：预设切换/重置后草稿随之刷新。
+    val committedKey = committed.joinToString(",")
+    var draft by remember(committedKey) { mutableStateOf(committed.copyOf()) }
+    draft.forEachIndexed { index, db ->
         Row(
             Modifier.fillMaxWidth().padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -530,10 +573,11 @@ private fun EqBands(effect: SoundEffectState, vm: MainViewModel) {
             Slider(
                 value = db.toFloat(),
                 onValueChange = { newDb ->
-                    val updated = effect.effectiveEqDb.copyOf()
+                    val updated = draft.copyOf()
                     updated[index] = newDb.roundToInt()
-                    vm.setSoundCustomEq(updated)
+                    draft = updated
                 },
+                onValueChangeFinished = { vm.setSoundCustomEq(draft) },
                 valueRange = SoundEffectState.EQ_MIN_DB.toFloat()..SoundEffectState.EQ_MAX_DB.toFloat(),
                 modifier = Modifier.weight(1f)
             )

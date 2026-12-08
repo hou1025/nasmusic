@@ -1,7 +1,13 @@
 package com.nasmusic.player.ui
 
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,30 +106,9 @@ fun NasSourcesSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            TextButton(
-                onClick = { goFnosLogin("") },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-            ) {
-                Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(4.dp))
-                Text("飞牛登录", style = MaterialTheme.typography.labelMedium)
-            }
-            TextButton(
-                onClick = { goOnlineLogin("") },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-            ) {
-                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(4.dp))
-                Text("在线音乐源", style = MaterialTheme.typography.labelMedium)
-            }
-            TextButton(
-                onClick = { showAdd = true },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.size(4.dp))
-                Text("添加网络源", style = MaterialTheme.typography.labelMedium)
-            }
+            TonalActionButton("飞牛登录", icon = Icons.Default.MusicNote) { goFnosLogin("") }
+            TonalActionButton("在线音乐源", icon = Icons.Default.Cloud) { goOnlineLogin("") }
+            TonalActionButton("添加网络源", icon = Icons.Default.Add) { showAdd = true }
         }
 
         if (progress.running || progress.message.isNotEmpty() || progress.error != null) {
@@ -227,13 +213,54 @@ private fun NasSourceCard(
                     ).format(java.util.Date(source.lastScanAt)) else "尚未扫描",
                 style = MaterialTheme.typography.bodySmall
             )
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                TextButton(onClick = onScan) { Text("扫描入库") }
-                TextButton(onClick = onBrowse) { Text("浏览") }
-                IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "编辑") }
-                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "删除") }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                TonalActionButton("扫描入库", onClick = onScan)
+                TonalActionButton("浏览", onClick = onBrowse)
+                TonalActionButton(
+                    "编辑", icon = Icons.Default.Edit, onClick = onEdit
+                )
+                TonalActionButton(
+                    "删除", icon = Icons.Default.Delete, destructive = true, onClick = onDelete
+                )
             }
         }
+    }
+}
+
+/**
+ * 统一的胶囊动作小按钮：淡主色底 + 主色文字/图标，按下时底色加深，松开平滑回落。
+ * destructive=true 用错误色系，用于删除等危险操作。
+ */
+@Composable
+private fun TonalActionButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    destructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val base = if (destructive) scheme.error else scheme.primary
+    val targetBg = if (pressed) base.copy(alpha = 0.22f) else base.copy(alpha = 0.10f)
+    val bg by animateColorAsState(targetBg, tween(150), label = "actionBg")
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .clickable(onClick = onClick, interactionSource = interaction, indication = null)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = label, tint = base, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(4.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelMedium, color = base)
     }
 }
 

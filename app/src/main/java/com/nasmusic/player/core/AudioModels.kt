@@ -151,22 +151,19 @@ data class SoundEffectState(
     val effectiveEqDb: IntArray
         get() {
             val custom = customEq.parseEq()
-            if (custom != null) {
-                // 频谱扩展：提升最高两个频段，补偿有损压缩丢失的高频细节。
-                if (mode == SoundMode.VIPER && ViperModules.enabled(viperModules, ViperModules.SPECTRAL_EXTEND)) {
-                    custom[8] = (custom[8] + 2).coerceIn(SoundEffectState.EQ_MIN_DB, SoundEffectState.EQ_MAX_DB)
-                    custom[9] = (custom[9] + 3).coerceIn(SoundEffectState.EQ_MIN_DB, SoundEffectState.EQ_MAX_DB)
-                }
-                return custom
-            }
-            val base = when (mode) {
+            val base = if (custom != null) custom else when (mode) {
                 SoundMode.VIPER -> viper.eqDb.copyOf()
                 SoundMode.CAR -> car.eqDb.copyOf()
                 SoundMode.OFF -> IntArray(10)
             }
+            // 频谱扩展（ ViPER Spectral Extend）：补偿 MP3/AAC 等有损压缩丢失的高频谐波。
+            // 官方强度建议 0.3~1.0，过强会金属感；这里从 6kHz 起平滑抬升而非只拉高两段，
+            // 低段不动、越高越强，听感更自然。
             if (mode == SoundMode.VIPER && ViperModules.enabled(viperModules, ViperModules.SPECTRAL_EXTEND)) {
-                base[8] = (base[8] + 2).coerceIn(SoundEffectState.EQ_MIN_DB, SoundEffectState.EQ_MAX_DB)
-                base[9] = (base[9] + 3).coerceIn(SoundEffectState.EQ_MIN_DB, SoundEffectState.EQ_MAX_DB)
+                val boost = intArrayOf(0, 0, 0, 0, 0, 0, 1, 2, 2, 3)
+                for (i in base.indices) {
+                    base[i] = (base[i] + boost[i]).coerceIn(SoundEffectState.EQ_MIN_DB, SoundEffectState.EQ_MAX_DB)
+                }
             }
             return base
         }

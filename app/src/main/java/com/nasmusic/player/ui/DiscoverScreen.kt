@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class
+)
 
 package com.nasmusic.player.ui
 
@@ -21,6 +24,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -79,6 +84,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -109,6 +115,7 @@ import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.formatDuration
 import com.nasmusic.player.data.Lyrics
 import com.nasmusic.player.playback.PlaybackUiState
+import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -165,7 +172,25 @@ fun DiscoverScreen(
     LaunchedEffect(Unit) { vm.refreshNasConnections() }
     // 搜索词提升到发现页：搜索作为右栏二级页面，输入即在这里过滤
     val query by vm.query.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(0) }
+    // 横屏右侧四个标签改为可左右滑动、首尾循环的 Pager（与竖屏五面板同一套做法）：
+    // 用大页数 + currentPage % 4 映射真实标签，滑动无边界；点顶部标签走最短路径滚动。
+    val paneScope = rememberCoroutineScope()
+    val loopPages = 4 * 1000
+    val pagerState = rememberPagerState(initialPage = loopPages / 2, pageCount = { loopPages })
+    val tab = pagerState.currentPage % 4
+    val goTab: (Int) -> Unit = { index ->
+        val current = pagerState.currentPage
+        var delta = index - (current % 4)
+        if (delta > 2) delta -= 4
+        if (delta < -2) delta += 4
+        paneScope.launch { runCatching { pagerState.animateScrollToPage(current + delta) } }
+    }
+    // 二级页面（搜索/设置等）打开时 Pager 不在组合中，直接滚动会失效；
+    // 先关掉二级页并用 pendingTab 记账，等重组把 Pager 挂回来后再滚动。
+    var pendingTab by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pendingTab) {
+        pendingTab?.let { goTab(it); pendingTab = null }
+    }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     // 右栏二级页面（FN 登录 / NAS 浏览 / 歌单详情）内嵌在发现页里，左侧播放卡片常驻不受影响。
     // startInSound=true 时（横屏独立音效入口）初始就落在音效页，同样保留左侧播放卡片。
@@ -185,8 +210,8 @@ fun DiscoverScreen(
         val uiScale = minOf(maxWidth / 900.dp, maxHeight / 700.dp).coerceIn(0.6f, 1f)
         val paneWidth = (maxWidth * 0.30f).coerceAtLeast(200.dp).coerceAtMost(340.dp)
         val artwork = state.currentSong?.let { coverOverrides[it.id] ?: it.artworkUri }
-        // 点顶部标签时先退出二级页面，保证右侧切标签总能回到对应主内容
-        val onTab: (Int) -> Unit = { tab = it; rightPane = RightPane.None }
+        // 点顶部标签：先退出二级页面，再记账目标标签，等 Pager 挂回组合后滚动过去
+        val onTab: (Int) -> Unit = { rightPane = RightPane.None; pendingTab = it }
         // 不再 nav.navigate("library")：那会把整个 NavHost 切成单页，
         // 左侧播放卡片消失、搜索结果又铺满全屏。改为右栏内嵌搜索页。
         val onSearch = {
@@ -226,10 +251,10 @@ fun DiscoverScreen(
                         onBack = backToTabs
                     )
                     RightPane.Search -> {
-                        // 搜索只在右栏内展开，左侧 NowPlayingPane 始终不动；
-                        // 返回按钮与切标签都回到原标签页，并清空关键词。
+                        // 搜索只在右栏内展开，左侧 NowPlayingPane 始终不动。
+                        // 按用户要求去掉「← 搜索」标题栏，顶部直接显示搜索框；
+                        // 退出搜索用顶部四个标签（发现/本地音乐/网络源/我的），切标签即回原页。
                         Column(Modifier.fillMaxSize()) {
-                            SimpleTopBar(title = "搜索", onBack = backToTabs)
                             AppSearchBar(
                                 query = query,
                                 onQueryChange = {
@@ -238,7 +263,12 @@ fun DiscoverScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp * uiScale, vertical = 8.dp * uiScale)
+                                    .padding(
+                                        start = 14.dp * uiScale,
+                                        end = 14.dp * uiScale,
+                                        top = 12.dp * uiScale,
+                                        bottom = 8.dp * uiScale
+                                    )
                             )
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                 if (query.isBlank()) {
@@ -360,37 +390,44 @@ fun DiscoverScreen(
                             }
                         }
                     }
-                    RightPane.None -> when (tab) {
-                        0 -> DiscoverFeed(
-                            playerVm = playerVm,
-                            state = state,
-                            songs = songs,
-                            favorites = favorites,
-                            playlists = playlists,
-                            nasSourceCount = nasSources.size,
-                            onOpenLocal = { tab = 1 },
-                            onOpenSources = { tab = 2 },
-                            onOpenPlaylist = { id -> rightPane = RightPane.Playlist(id) },
-                            onOpenSound = { rightPane = RightPane.SoundEffect },
-                            onOpenDedupe = { rightPane = RightPane.Dedupe },
-                            onOpenQuickList = { kind -> rightPane = RightPane.QuickList(kind) },
-                            onAddPlaylist = { showCreatePlaylist = true },
-                            scale = uiScale
-                        )
-                        1 -> LibraryScreen(vm, playerVm, nav)
-                        2 -> NasSourcesSection(
-                            vm = vm,
-                            nav = nav,
-                            onFnosLogin = { id -> rightPane = RightPane.FnosLogin(id) },
-                            onOnlineLogin = { id -> rightPane = RightPane.OnlineLogin(id) },
-                            onBrowse = { id, path -> rightPane = RightPane.NasBrowser(id, path) }
-                        )
-                        else -> PlaylistScreen(
-                            vm = vm,
-                            playerVm = playerVm,
-                            nav = nav,
-                            onOpenPlaylist = { id -> rightPane = RightPane.Playlist(id) }
-                        )
+                    RightPane.None -> HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.Top
+                    ) { virtualPage ->
+                        // 大页数取模映射真实标签，首尾相接可循环滑动
+                        when (((virtualPage % 4) + 4) % 4) {
+                            0 -> DiscoverFeed(
+                                playerVm = playerVm,
+                                state = state,
+                                songs = songs,
+                                favorites = favorites,
+                                playlists = playlists,
+                                nasSourceCount = nasSources.size,
+                                onOpenLocal = { goTab(1) },
+                                onOpenSources = { goTab(2) },
+                                onOpenPlaylist = { id -> rightPane = RightPane.Playlist(id) },
+                                onOpenSound = { rightPane = RightPane.SoundEffect },
+                                onOpenDedupe = { rightPane = RightPane.Dedupe },
+                                onOpenQuickList = { kind -> rightPane = RightPane.QuickList(kind) },
+                                onAddPlaylist = { showCreatePlaylist = true },
+                                scale = uiScale
+                            )
+                            1 -> LibraryScreen(vm, playerVm, nav)
+                            2 -> NasSourcesSection(
+                                vm = vm,
+                                nav = nav,
+                                onFnosLogin = { id -> rightPane = RightPane.FnosLogin(id) },
+                                onOnlineLogin = { id -> rightPane = RightPane.OnlineLogin(id) },
+                                onBrowse = { id, path -> rightPane = RightPane.NasBrowser(id, path) }
+                            )
+                            else -> PlaylistScreen(
+                                vm = vm,
+                                playerVm = playerVm,
+                                nav = nav,
+                                onOpenPlaylist = { id -> rightPane = RightPane.Playlist(id) }
+                            )
+                        }
                     }
                 }
             }

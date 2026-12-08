@@ -13,6 +13,10 @@ import com.nasmusic.player.data.OnlineMusicApi
 import com.nasmusic.player.data.NasCredentialsCrypto
 import com.nasmusic.player.data.NasRepository
 import com.nasmusic.player.data.NasScanner
+import com.nasmusic.player.data.OnlineMusicDownloader
+import com.nasmusic.player.data.OnlinePlaybackCache
+import com.nasmusic.player.data.OnlineMusicResolver
+import com.nasmusic.player.data.OnlineMusicSearchApi
 import com.nasmusic.player.data.PlaylistRepository
 import com.nasmusic.player.data.db.AppDatabase
 import com.nasmusic.player.playback.PlaybackController
@@ -26,6 +30,12 @@ class AppContainer(private val appContext: Context) {
     val crypto by lazy { NasCredentialsCrypto() }
     /** Subsonic 在线音源客户端：UI 组通过 container.onlineApi 调用测试连接/搜索等接口。 */
     val onlineApi by lazy { OnlineMusicApi(crypto) }
+    /** 八大公开音乐源聚合搜索 / 直链解析 / 直接下载。 */
+    val webMusicApi by lazy { OnlineMusicSearchApi() }
+    val webMusicResolver by lazy { OnlineMusicResolver() }
+    val webMusicDownloader by lazy { OnlineMusicDownloader(appContext) }
+    /** 在线试听缓存：先把直链下到私有目录，再用本地文件播放，规避 ExoPlayer 直链兼容问题。 */
+    val onlinePlaybackCache by lazy { OnlinePlaybackCache(appContext) }
 
     val musicRepository by lazy { MusicRepository(appContext, database.songDao(), settings) }
     val playlistRepository by lazy { PlaylistRepository(database.playlistDao()) }
