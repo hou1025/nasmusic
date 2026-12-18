@@ -551,6 +551,8 @@ private fun NowPlayingPane(
     modifier: Modifier = Modifier
 ) {
     val song = state.currentSong
+    // 歌词用 100ms 精度的独立位置流，避免按秒取整造成高亮滞后
+    val lyricPosition by playerVm.lyricsPositionMs.collectAsStateWithLifecycle()
     val duration = (state.durationMs.takeIf { it > 0 } ?: song?.durationMs ?: 0L)
         .coerceAtLeast(1L).toFloat()
     val position = state.positionMs.coerceIn(0L, duration.toLong()).toFloat()
@@ -616,7 +618,7 @@ private fun NowPlayingPane(
 
                     Spacer(Modifier.height(sp(4.dp)))
                     // 黑胶下方的三行滚动歌词（上一句 / 当前句 / 下一句），随播放进度切换并带动画
-                    DiscLyrics(lyrics = lyrics, positionMs = state.positionMs, scale = lyricScale)
+                    DiscLyrics(lyrics = lyrics, positionMs = lyricPosition, scale = lyricScale)
 
                     // 弹性空白落在这里：顶部贴标题、底部贴进度条，中间自然过渡
                     Spacer(Modifier.weight(1f).height(sp(2.dp)))

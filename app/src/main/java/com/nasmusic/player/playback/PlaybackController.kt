@@ -76,6 +76,13 @@ class PlaybackController(
 
     private val _state = MutableStateFlow(PlaybackUiState())
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
+    /**
+     * 歌词专用播放位置：100ms 粒度、不做 1 秒取整。
+     * 主 state 的 positionMs 为降低全页重组频率按秒取整，用来算当前歌词行会
+     * 滞后最多 1 秒，表现为「歌词与播放不同步」；这里单独发一条轻量流给歌词组件。
+     */
+    private val _lyricsPositionMs = MutableStateFlow(0L)
+    val lyricsPositionMs: StateFlow<Long> = _lyricsPositionMs.asStateFlow()
 
     init {
         // 载入持久化最近播放历史；只保留 id，歌曲内容在 UI 侧按 id 从曲库映射。
@@ -155,7 +162,9 @@ class PlaybackController(
         scope.launch {
             while (isActive) {
                 publish(fromTicker = true)
-                delay(250L)
+                // 歌词位置不受主 state 去抖影响，每 100ms 独立推进
+                publishLyricsPosition(controller?.currentPosition ?: 0L)
+                delay(100L)
             }
         }
     }
@@ -186,6 +195,14 @@ class PlaybackController(
         )
         if (new == old) return
         _state.value = new
+        // seek / 暂停 / 切歌等事件驱动的状态变化，歌词位置立即跟上
+        publishLyricsPosition(position)
+    }
+
+    /** 按 100ms 量化，值不变就不发，避免无意义重组。 */
+    private fun publishLyricsPosition(rawMs: Long) {
+        val quantized = (rawMs / 100L) * 100L
+        if (quantized != _lyricsPositionMs.value) _lyricsPositionMs.value = quantized
     }
 
     private fun currentVolume(): Int = runCatching {

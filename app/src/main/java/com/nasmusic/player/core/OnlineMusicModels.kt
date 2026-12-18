@@ -8,14 +8,17 @@ package com.nasmusic.player.core
  */
 
 enum class WebSourceKey(val key: String, val displayName: String, val shortName: String) {
-    NETEASE("netease", "网易云音乐", "网易云"),
-    KUWO("kuwo", "酷我音乐", "酷我"),
+    NETEASE("netease", "网易云音乐", "网易云音乐"),
+    KUWO("kuwo", "酷我音乐", "酷我音乐"),
     FIVESING("5sing", "5sing 原创音乐", "5sing"),
     AUDIUS("audius", "Audius", "Audius"),
     CCMIXTER("ccmixter", "ccMixter", "ccMixter"),
     WIKIMEDIA("wikimedia", "维基共享资源", "Wikimedia"),
-    QQ("qq", "QQ 音乐", "QQ"),
-    KUGOU("kugou", "酷狗音乐", "酷狗");
+    QQ("qq", "QQ 音乐", "QQ音乐"),
+    KUGOU("kugou", "酷狗音乐", "酷狗"),
+    /** 直接引用本机音源服务（MusicDL-WebPlayer）已解析好的结果，不自己解析平台直链。
+     *  服务端的咪咕音源是唯一能搜咪咕的入口，回落态胶囊沿用「咪咕音乐」名称。 */
+    MUSICDL("musicdl", "本机音源服务", "咪咕音乐");
 
     companion object {
         fun from(key: String): WebSourceKey? = entries.firstOrNull { it.key.equals(key, true) }
@@ -30,18 +33,19 @@ data class WebSourceInfo(
 )
 
 val WEB_MUSIC_SOURCES: List<WebSourceInfo> = listOf(
+    // 与本机音源服务 /api/sources 的四个平台一一对应：咪咕、网易云、酷我、QQ 音乐。
+    // 放在首位：结果由本机服务解析好并验证过直链，同档位内优先露面。
+    WebSourceInfo(WebSourceKey.MUSICDL, true, true, "直接引用本机音源服务，已验证可下载"),
     WebSourceInfo(WebSourceKey.NETEASE, true, true, "公开镜像 FLAC / 官方 320K"),
     WebSourceInfo(WebSourceKey.KUWO, true, false, "移动端公开接口，最高 320K"),
-    WebSourceInfo(WebSourceKey.FIVESING, true, false, "原创 / 翻唱 / 伴奏"),
-    WebSourceInfo(WebSourceKey.KUGOU, true, true, "搜索可用，最高无损"),
-    WebSourceInfo(WebSourceKey.QQ, true, true, "搜索可用，未登录直链受限"),
-    WebSourceInfo(WebSourceKey.AUDIUS, false, false, "免费独立音乐，公开 API"),
-    WebSourceInfo(WebSourceKey.CCMIXTER, false, true, "CC 授权，含 FLAC 直链"),
-    WebSourceInfo(WebSourceKey.WIKIMEDIA, false, true, "公有领域 / CC，含 FLAC/OGG")
+    WebSourceInfo(WebSourceKey.QQ, true, true, "搜索可用，未登录直链受限")
 )
 
 val DEFAULT_WEB_SOURCE_KEYS: List<String> =
     WEB_MUSIC_SOURCES.filter { it.defaultEnabled }.map { it.key.key }
+
+/** 允许启用的音源白名单：老版本保存的 5sing / 酷狗 / 海外三源不会再被并发搜索。 */
+val ACTIVE_WEB_SOURCE_KEYS: Set<String> = WEB_MUSIC_SOURCES.map { it.key.key }.toSet()
 
 /** ccMixter 等音源搜索时即可拿到的直链文件。 */
 data class OnlineAudioFile(
@@ -63,8 +67,16 @@ data class OnlineTrackExtra(
     val albumMid: String = "",
     val directUrl: String = "",
     val ext: String = "",
+    /** 服务端给出的文件大小，用于下载进度总长兜底（与 Web 端 file_size_bytes 一致）。 */
+    val sizeBytes: Long = 0L,
     val bitrate: Int = 0,
-    val files: List<OnlineAudioFile> = emptyList()
+    val files: List<OnlineAudioFile> = emptyList(),
+    /**
+     * 与搜索结果同一个服务端注册表里的歌词地址 /api/lyric/<token>。
+     * 下载歌词时优先取它（而不是再去第三方歌词站重新搜），地址会按当前
+     * 服务 baseUrl 重新拼装，服务地址变化后自动更新。
+     */
+    val lyricUrl: String = ""
 )
 
 /** 统一后的在线搜索结果。uid 在一次搜索会话内唯一。 */
@@ -78,7 +90,12 @@ data class OnlineTrack(
     val durationSec: Int = 0,
     val coverUrl: String = "",
     val qualities: List<String> = listOf("unknown"),
-    val extra: OnlineTrackExtra = OnlineTrackExtra()
+    val extra: OnlineTrackExtra = OnlineTrackExtra(),
+    /**
+     * 音源明确标记为付费/受限、没有公开音频地址。仅用于结果排序与视觉弱化，
+     * 不做任何绕过付费校验、伪造身份或破解 DRM 的逻辑。
+     */
+    val restricted: Boolean = false
 ) {
     val artistText: String get() = artists.joinToString(" / ").ifBlank { "未知艺术家" }
     val lossless: Boolean get() = qualities.any { it.equals("flac", true) }

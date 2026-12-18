@@ -41,10 +41,14 @@ data class SettingsState(
     /** AUTO / LRCLIB / NETEASE */
     val lyricsSource: String = "AUTO",
     val autoDownloadLyrics: Boolean = true,
-    /** 播放页根据专辑封面主色微调渐变背景，换歌时平滑过渡。 */
-    val artworkTint: Boolean = true,
+    /** 播放页是否根据专辑封面主色微调渐变；默认关闭，保持用户选中的主题色固定不变。 */
+    val artworkTint: Boolean = false,
     /** 本地无封面时自动从网络匹配并缓存专辑封面。 */
     val autoDownloadCover: Boolean = true,
+    /** 搜索结果 / 网络音源下载到公共「音乐」目录下的子文件夹（相对路径，默认 NasMusic）。 */
+    val downloadFolder: String = DownloadFolder.DEFAULT,
+    /** 通过系统文件夹选择器选中的下载目录树 URI；为空时走上面的公共「音乐」相对路径。 */
+    val downloadTreeUri: String = "",
     // ===== 音效设置（蝰蛇 / 车载）=====
     val soundMode: String = "OFF",
     val viperPreset: String = "POP",
@@ -90,6 +94,8 @@ class SettingsStore(private val context: Context) {
         val AUTO_LYRICS = booleanPreferencesKey("auto_download_lyrics")
         val ARTWORK_TINT = booleanPreferencesKey("artwork_tint")
         val AUTO_COVER = booleanPreferencesKey("auto_download_cover")
+        val DOWNLOAD_FOLDER = stringPreferencesKey("download_folder")
+        val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
         val SOUND_MODE = stringPreferencesKey("sound_mode")
         val VIPER_PRESET = stringPreferencesKey("viper_preset")
         val CAR_PRESET = stringPreferencesKey("car_preset")
@@ -106,6 +112,8 @@ class SettingsStore(private val context: Context) {
         val CAR_AUTO_ENABLE = booleanPreferencesKey("car_auto_enable")
         /** v2.3.48 一次性升级标记：把混响/频谱扩展纳入默认模块，老用户也生效。 */
         val EFFECT_ENHANCED_V348 = booleanPreferencesKey("effect_enhanced_v348")
+        /** v2.3.49 一次性升级标记：关闭封面取色，主题色固定在用户选中的配色。 */
+        val FIXED_THEME_V349 = booleanPreferencesKey("fixed_theme_v349")
     }
 
     init {
@@ -117,6 +125,12 @@ class SettingsStore(private val context: Context) {
                     if (p[Keys.EFFECT_ENHANCED_V348] != true) {
                         p[Keys.VIPER_MODULES] = ViperModules.DEFAULT
                         p[Keys.EFFECT_ENHANCED_V348] = true
+                    }
+                    // 老用户此前默认开启封面取色，换歌会改变播放页渐变；一次性关闭，
+                    // 之后若用户手动开启则尊重其选择。
+                    if (p[Keys.FIXED_THEME_V349] != true) {
+                        p[Keys.ARTWORK_TINT] = false
+                        p[Keys.FIXED_THEME_V349] = true
                     }
                 }
             }
@@ -140,8 +154,10 @@ class SettingsStore(private val context: Context) {
             excludedMatchMode = p[Keys.EXCLUDED_MATCH_MODE] ?: "CONTAINS",
             lyricsSource = p[Keys.LYRICS_SOURCE] ?: "AUTO",
             autoDownloadLyrics = p[Keys.AUTO_LYRICS] ?: true,
-            artworkTint = p[Keys.ARTWORK_TINT] ?: true,
+            artworkTint = p[Keys.ARTWORK_TINT] ?: false,
             autoDownloadCover = p[Keys.AUTO_COVER] ?: true,
+            downloadFolder = DownloadFolder.sanitize(p[Keys.DOWNLOAD_FOLDER] ?: DownloadFolder.DEFAULT),
+            downloadTreeUri = p[Keys.DOWNLOAD_TREE_URI].orEmpty(),
             soundMode = p[Keys.SOUND_MODE] ?: "OFF",
             viperPreset = p[Keys.VIPER_PRESET] ?: "POP",
             carPreset = p[Keys.CAR_PRESET] ?: "CITY",
@@ -193,6 +209,16 @@ class SettingsStore(private val context: Context) {
     suspend fun setAutoDownloadLyrics(value: Boolean) = context.dataStore.edit { it[Keys.AUTO_LYRICS] = value }
     suspend fun setArtworkTint(value: Boolean) = context.dataStore.edit { it[Keys.ARTWORK_TINT] = value }
     suspend fun setAutoDownloadCover(value: Boolean) = context.dataStore.edit { it[Keys.AUTO_COVER] = value }
+
+    /** 下载文件夹统一清洗后保存：空值 / 非法字符 / 目录穿越都回落到 NasMusic。 */
+    suspend fun setDownloadFolder(value: String) = context.dataStore.edit {
+        it[Keys.DOWNLOAD_FOLDER] = DownloadFolder.sanitize(value)
+    }
+
+    /** 系统文件夹选择器选中的目录树；空串表示回落到公共「音乐」相对路径。 */
+    suspend fun setDownloadTreeUri(value: String) = context.dataStore.edit {
+        it[Keys.DOWNLOAD_TREE_URI] = value.trim()
+    }
 
     // ===== 音效设置 =====
     suspend fun setSoundMode(value: String) = context.dataStore.edit { it[Keys.SOUND_MODE] = value }

@@ -43,6 +43,62 @@ fun SongOptionsMenu(
     onEditTags: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+        }
+        if (expanded) {
+            SongOptionsDropdown(
+                onDismiss = { expanded = false },
+                vm = vm, playerVm = playerVm, song = song,
+                onAddToPlaylist = onAddToPlaylist,
+                onEditTags = onEditTags
+            )
+        }
+    }
+}
+
+/**
+ * 列表行长按触发的小菜单栏：不占布局空间的锚点 Box + [SongOptionsDropdown]。
+ * 由调用方用「被长按的歌曲 id」控制 expanded，收起 / 确认删除后 onDismiss 复位。
+ */
+@Composable
+fun SongLongPressMenu(
+    vm: MainViewModel,
+    playerVm: PlayerViewModel,
+    song: Song,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onAddToPlaylist: () -> Unit,
+    onEditTags: () -> Unit
+) {
+    if (expanded) {
+        Box {
+            SongOptionsDropdown(
+                onDismiss = onDismiss,
+                vm = vm, playerVm = playerVm, song = song,
+                onAddToPlaylist = onAddToPlaylist,
+                onEditTags = onEditTags
+            )
+        }
+    }
+}
+
+/**
+ * 歌曲操作菜单本体：图标按钮（[SongOptionsMenu]）与列表行长按共用同一套条目。
+ * 调用方在 Box 内提供锚点；onDismiss 表示菜单（含删除确认）结束，可从界面移除。
+ * 菜单项点击后自身置 expanded=false，删除确认对话框仍保留，直到确认/取消才 onDismiss。
+ */
+@Composable
+fun SongOptionsDropdown(
+    onDismiss: () -> Unit,
+    vm: MainViewModel,
+    playerVm: PlayerViewModel,
+    song: Song,
+    onAddToPlaylist: () -> Unit,
+    onEditTags: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(true) }
     var confirmAction by remember { mutableStateOf<Int?>(null) } // 0=本地文件 1=本机缓存 2=服务器文件
     // 只有本机歌曲才能删除真实文件；网络/NAS 曲目不显示该入口
     val canDeleteLocal = !song.isNas && song.uri.startsWith("content://")
@@ -51,46 +107,62 @@ fun SongOptionsMenu(
         song.sourceType == com.nasmusic.player.core.SourceType.WEBDAV ||
         song.sourceType == com.nasmusic.player.core.SourceType.FNOS
 
-    Box {
-        IconButton(onClick = { expanded = true }) {
-            Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(if (song.isFavorite) "取消收藏" else "加入收藏") },
+            onClick = { vm.toggleFavorite(song); onDismiss() }
+        )
+        DropdownMenuItem(
+            text = { Text("下一首播放") },
+            onClick = { playerVm.playNext(listOf(song)); onDismiss() }
+        )
+        DropdownMenuItem(
+            text = { Text("加入播放列表…") },
+            onClick = { onAddToPlaylist(); onDismiss() }
+        )
+        DropdownMenuItem(
+            text = { Text("编辑标签") },
+            onClick = { onEditTags(); onDismiss() }
+        )
+        // 手动下载歌词：自动匹配最佳版本并保存，成功/失败都有文字反馈；已有歌词时可重新下载
+        DropdownMenuItem(
+            text = { Text(if (song.lyricsUri != null) "重新下载歌词" else "下载歌词") },
+            leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+            onClick = { playerVm.autoDownloadLyrics(song); onDismiss() }
+        )
+        // 网络音源（SMB/WebDAV/飞牛/在线源）可下载到本地公共音乐目录，作为本地歌曲保存
+        if (song.isNas) {
+            val downloading by vm.downloading.collectAsStateWithLifecycle()
+            val progress = downloading[song.id]
+            DropdownMenuItem(
+                text = { Text(if (progress != null) "下载中 $progress" else "下载到本地") },
+                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                enabled = progress == null,
+                onClick = { vm.downloadSong(song); onDismiss() }
+            )
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        if (canDeleteLocal) {
             DropdownMenuItem(
-                text = { Text(if (song.isFavorite) "取消收藏" else "加入收藏") },
-                onClick = { vm.toggleFavorite(song); expanded = false }
+                text = { Text("删除本地文件", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                // 菜单收起但组件保留，删除确认对话框接着显示
+                onClick = { expanded = false; confirmAction = 0 }
             )
+        }
+        if (song.isNas) {
             DropdownMenuItem(
-                text = { Text("下一首播放") },
-                onClick = { playerVm.playNext(listOf(song)); expanded = false }
+                text = { Text("删除本机缓存") },
+                onClick = { expanded = false; confirmAction = 1 }
             )
-            DropdownMenuItem(
-                text = { Text("加入播放列表…") },
-                onClick = { expanded = false; onAddToPlaylist() }
-            )
-            DropdownMenuItem(
-                text = { Text("编辑标签") },
-                onClick = { expanded = false; onEditTags() }
-            )
-            // 网络音源（SMB/WebDAV/飞牛/在线源）可下载到本地公共音乐目录，作为本地歌曲保存
-            if (song.isNas) {
-                val downloading by vm.downloading.collectAsStateWithLifecycle()
-                val progress = downloading[song.id]
+            if (canDeleteRemote) {
                 DropdownMenuItem(
-                    text = { Text(if (progress != null) "下载中 $progress" else "下载到本地") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Download,
-                            contentDescription = null
-                        )
-                    },
-                    enabled = progress == null,
-                    onClick = { expanded = false; vm.downloadSong(song) }
-                )
-            }
-            if (canDeleteLocal) {
-                DropdownMenuItem(
-                    text = { Text("删除本地文件", color = MaterialTheme.colorScheme.error) },
+                    text = { Text("删除服务器文件", color = MaterialTheme.colorScheme.error) },
                     leadingIcon = {
                         Icon(
                             Icons.Default.Delete,
@@ -98,27 +170,8 @@ fun SongOptionsMenu(
                             tint = MaterialTheme.colorScheme.error
                         )
                     },
-                    onClick = { expanded = false; confirmAction = 0 }
+                    onClick = { expanded = false; confirmAction = 2 }
                 )
-            }
-            if (song.isNas) {
-                DropdownMenuItem(
-                    text = { Text("删除本机缓存") },
-                    onClick = { expanded = false; confirmAction = 1 }
-                )
-                if (canDeleteRemote) {
-                    DropdownMenuItem(
-                        text = { Text("删除服务器文件", color = MaterialTheme.colorScheme.error) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        onClick = { expanded = false; confirmAction = 2 }
-                    )
-                }
             }
         }
     }
@@ -126,7 +179,7 @@ fun SongOptionsMenu(
     if (confirmAction != null) {
         val action = confirmAction!!
         AlertDialog(
-            onDismissRequest = { confirmAction = null },
+            onDismissRequest = onDismiss,
             title = { Text(
                 when (action) {
                     0 -> "删除本地文件"
@@ -148,10 +201,10 @@ fun SongOptionsMenu(
                         1 -> vm.clearCachedSong(song)
                         2 -> vm.deleteRemoteSong(song)
                     }
-                    confirmAction = null
+                    onDismiss()
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
         )
     }
 }

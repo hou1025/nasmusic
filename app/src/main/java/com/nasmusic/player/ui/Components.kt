@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class
+)
 
 package com.nasmusic.player.ui
 
@@ -9,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -130,6 +134,8 @@ fun SongRow(
     song: Song,
     playing: Boolean = false,
     onClick: () -> Unit,
+    /** 长按手势（用于弹出歌曲操作菜单）；不传时行为与纯点击一致。 */
+    onLongClick: (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null
 ) {
     val metrics = LocalCarMetrics.current
@@ -162,7 +168,12 @@ fun SongRow(
             )
             .clip(RoundedCornerShape(14.dp))
             .background(highlight)
-            .clickable(onClick = onClick, interactionSource = interaction, indication = null)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                interactionSource = interaction,
+                indication = null
+            )
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

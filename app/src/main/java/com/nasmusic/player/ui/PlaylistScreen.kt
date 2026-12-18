@@ -139,6 +139,7 @@ fun PlaylistDetailScreen(
     var showAdd by remember { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<Song?>(null) }
     var editTarget by remember { mutableStateOf<Song?>(null) }
+    var menuSongId by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         SimpleTopBar(
@@ -162,12 +163,20 @@ fun PlaylistDetailScreen(
                         song = song,
                         playing = state.currentSong?.id == song.id,
                         onClick = { playerVm.playSongs(songs, songs.indexOf(song)) },
+                        onLongClick = { menuSongId = song.id },
                         trailing = {
                             Row {
                                 SongOptionsMenu(
                                     vm = vm,
                                     playerVm = playerVm,
                                     song = song,
+                                    onAddToPlaylist = { addTarget = song },
+                                    onEditTags = { editTarget = song }
+                                )
+                                SongLongPressMenu(
+                                    vm = vm, playerVm = playerVm, song = song,
+                                    expanded = menuSongId == song.id,
+                                    onDismiss = { menuSongId = null },
                                     onAddToPlaylist = { addTarget = song },
                                     onEditTags = { editTarget = song }
                                 )

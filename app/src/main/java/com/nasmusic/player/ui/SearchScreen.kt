@@ -31,9 +31,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -43,26 +45,29 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.nasmusic.player.core.OnlineTrack
 import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.WEB_MUSIC_SOURCES
+import com.nasmusic.player.core.arrangeOnlineResults
 import com.nasmusic.player.core.formatDuration
 import com.nasmusic.player.core.qualityLabel
-import com.nasmusic.player.core.qualityRank
 
 /**
  * 顶部搜索框输入时显示的统一结果浮层：
@@ -84,10 +89,15 @@ fun SearchResultsPanel(
     val history by vm.searchHistory.collectAsStateWithLifecycle()
     val webResults by vm.webSearchResults.collectAsStateWithLifecycle()
     val webSourceKeys by vm.webSourceKeys.collectAsStateWithLifecycle()
+    val musicDlSources by vm.musicDlSources.collectAsStateWithLifecycle()
+    val musicDlSelected by vm.musicDlSelected.collectAsStateWithLifecycle()
     val downloading by vm.downloading.collectAsStateWithLifecycle()
+    val downloadDone by vm.downloadDone.collectAsStateWithLifecycle()
     val startingTrackId by vm.startingTrackId.collectAsStateWithLifecycle()
+    val webSearching by vm.webSearching.collectAsStateWithLifecycle()
     var addTarget by remember { mutableStateOf<Song?>(null) }
     var editTarget by remember { mutableStateOf<Song?>(null) }
+    var menuSongId by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         // 搜索历史：输入为空时常驻展示，点击直接复用关键词，可单条删除或一键清空
@@ -132,10 +142,9 @@ fun SearchResultsPanel(
             return@Column
         }
 
-        // 全局按音质降序：无损(FLAC) > 320K > 192K > 128K > 未知；
-        // 同档位内保留各音源返回的相关性顺序（sortedByDescending 为稳定排序）。
-        val onlineTracks = webResults.outcomes.flatMap { it.tracks }
-            .sortedByDescending { qualityRank(it.maxQuality) }
+        // 与后台直链预热共用同一排序口径：音质分档（无损最前）+ 档内音源轮流交错，
+        // 保证「预热的直链」正是用户首屏看到的那几条。
+        val onlineTracks = arrangeOnlineResults(webResults.outcomes.flatMap { it.tracks }, query)
 
         LazyColumn(Modifier.weight(1f)) {
             items(results, key = { "local:${it.id}" }) { song ->
@@ -146,11 +155,19 @@ fun SearchResultsPanel(
                             // 点击后留在搜索界面，便于连续试听；不切回播放页/音乐面板
                             playerVm.playSongs(results, results.indexOf(song))
                         },
+                        onLongClick = { menuSongId = song.id },
                         trailing = {
                             SongOptionsMenu(
                                 vm = vm,
                                 playerVm = playerVm,
                                 song = song,
+                                onAddToPlaylist = { addTarget = song },
+                                onEditTags = { editTarget = song }
+                            )
+                            SongLongPressMenu(
+                                vm = vm, playerVm = playerVm, song = song,
+                                expanded = menuSongId == song.id,
+                                onDismiss = { menuSongId = null },
                                 onAddToPlaylist = { addTarget = song },
                                 onEditTags = { editTarget = song }
                             )
@@ -160,27 +177,58 @@ fun SearchResultsPanel(
 
             item { Spacer(Modifier.height(8.dp)) }
             item {
-                // 音源胶囊横向滚动，避免长名称（ccMixter）被挤压成竖排或越界
+                // 音源胶囊：与 Web 端「音乐源」栏一致，只保留咪咕 / 网易云 / 酷我 / QQ 四个平台。
+                // 服务已连接时直接读 /api/sources 并控制服务端搜索平台；未连接时回落到同名四个内置音源。
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    WEB_MUSIC_SOURCES.forEach { info ->
-                        val selected = info.key.key in webSourceKeys
-                        FilterChip(
-                            selected = selected,
-                            onClick = { vm.toggleWebSource(info.key.key) },
-                            label = {
-                                Text(
-                                    info.key.shortName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    softWrap = false
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
+                    ) {
+                        if (musicDlSources.isNotEmpty()) {
+                            musicDlSources.forEach { source ->
+                                val selected = source.id in musicDlSelected ||
+                                    (musicDlSelected.isEmpty() && source.default)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { vm.toggleMusicDlSource(source.id) },
+                                    label = {
+                                        Text(
+                                            source.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.padding(end = 6.dp).widthIn(min = 88.dp)
                                 )
-                            },
-                            modifier = Modifier.padding(end = 6.dp).widthIn(min = 76.dp)
+                            }
+                        } else {
+                            WEB_MUSIC_SOURCES.forEach { info ->
+                                FilterChip(
+                                    selected = info.key.key in webSourceKeys,
+                                    onClick = { vm.toggleWebSource(info.key.key) },
+                                    label = {
+                                        Text(
+                                            info.key.shortName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.padding(end = 6.dp).widthIn(min = 88.dp)
+                                )
+                            }
+                        }
+                    }
+                    // 搜索中的纯视觉反馈（无任何文字提示），严格由 Flow 的生命周期置位/复位，
+                    // 搜索结束或关键词变化即消失，不会出现永久转圈。
+                    if (webSearching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
@@ -190,6 +238,7 @@ fun SearchResultsPanel(
                 OnlineTrackRow(
                     track = track,
                     progress = downloading[track.songId],
+                    done = track.songId in downloadDone,
                     playing = state.currentSong?.id == track.songId,
                     starting = startingTrackId == track.songId,
                     onClick = {
@@ -198,6 +247,32 @@ fun SearchResultsPanel(
                     },
                     onDownload = { vm.downloadOnlineTrack(track) }
                 )
+            }
+            // 空结果：对应 Web 端「没有找到结果」占位，但按用户要求不显示任何文字提示，
+            // 只留一个轻微呼吸的音符图标，让「搜完了但确实没有」不至于是一片空白。
+            if (!webSearching && query.isNotBlank() && results.isEmpty() && onlineTracks.isEmpty()) {
+                item {
+                    val breathe by rememberInfiniteTransition(label = "emptyBreathe").animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 0.75f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1400, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "emptyAlpha"
+                    )
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 60.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = breathe),
+                            modifier = Modifier.size(46.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -210,10 +285,13 @@ fun SearchResultsPanel(
     }
 }
 
+// 在线结果排序口径已下沉到 core/OnlineResults.kt，供 UI 与后台直链预热共用同一顺序。
+
 @Composable
 private fun OnlineTrackRow(
     track: OnlineTrack,
     progress: String?,
+    done: Boolean,
     playing: Boolean,
     starting: Boolean,
     onClick: () -> Unit,
@@ -238,11 +316,15 @@ private fun OnlineTrackRow(
         else -> Color.Transparent
     }
     val bg by animateColorAsState(targetBg, tween(180), label = "onlineRowBg")
+    // 音源明确标记为付费/受限的条目做视觉弱化：不新增任何文字提示，
+    // 只让"可能下不了"这一状态一眼可辨，播放/准备中时恢复全亮。
+    val dim = track.restricted && !playing && !starting
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
+            .alpha(if (dim) 0.72f else 1f)
             .scale(scale)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
@@ -293,8 +375,14 @@ private fun OnlineTrackRow(
                         else MaterialTheme.colorScheme.onSurface
             )
             Text(
-                listOf(track.artistText, track.source.shortName, qualityLabel(track.maxQuality))
-                    .filter { it.isNotBlank() }.joinToString(" · "),
+                listOfNotNull(
+                    track.artistText,
+                    // 对齐 Web 端「专辑」列：有专辑名时一并展示在副标题里。
+                    track.album.takeIf { it.isNotBlank() },
+                    track.source.shortName,
+                    // 付费受限曲目没有公开音质，不再显示误导性的「无损」标签。
+                    if (track.restricted) null else qualityLabel(track.maxQuality)
+                ).filter { it.isNotBlank() }.joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -302,16 +390,83 @@ private fun OnlineTrackRow(
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(
-            formatDuration(track.durationSec * 1000L),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        IconButton(onClick = onDownload, enabled = progress == null) {
-            if (progress == null) {
-                Icon(Icons.Default.Download, contentDescription = "下载到本地", modifier = Modifier.size(20.dp))
-            } else {
-                Text(progress, style = MaterialTheme.typography.labelSmall)
+        // 部分音源（如 5sing）不返回时长，避免显示成难看的 0:00。
+        if (track.durationSec > 0) {
+            Text(
+                formatDuration(track.durationSec * 1000L),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Spacer(Modifier.width(30.dp))
+        }
+        DownloadStatusButton(progress = progress, done = done, onDownload = onDownload)
+    }
+}
+
+/**
+ * 行尾下载状态按钮：
+ * 1) 未下载 → 下载箭头；
+ * 2) 解析 / 准备中 → 无限旋转环；下载中 → 平滑推进的环形进度 + 中间百分比；
+ * 3) 完成 → 主色勾选圆，带一次弹入动画，且不可重复点击。
+ */
+@Composable
+private fun DownloadStatusButton(progress: String?, done: Boolean, onDownload: () -> Unit) {
+    IconButton(onClick = onDownload, enabled = progress == null && !done) {
+        when {
+            done -> {
+                var shown by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) { shown = true }
+                val appear by animateFloatAsState(
+                    targetValue = if (shown) 1f else 0.35f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "downloadDoneScale"
+                )
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = "已下载",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp).scale(appear)
+                )
+            }
+            progress == null -> Icon(
+                Icons.Default.Download,
+                contentDescription = "下载到本地",
+                modifier = Modifier.size(20.dp)
+            )
+            else -> {
+                val pct = progress.removeSuffix("%").toIntOrNull()
+                if (pct == null) {
+                    // 「解析中 / 准备中」或长度未知（只有 KB 文本）：旋转环表示进行中
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    val animated by animateFloatAsState(
+                        targetValue = (pct / 100f).coerceIn(0f, 1f),
+                        animationSpec = tween(320),
+                        label = "downloadProgress"
+                    )
+                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            progress = { animated },
+                            modifier = Modifier.size(28.dp),
+                            strokeWidth = 2.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            "$pct%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

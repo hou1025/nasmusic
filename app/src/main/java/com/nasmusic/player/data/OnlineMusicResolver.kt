@@ -48,12 +48,32 @@ class OnlineMusicResolver {
                     WebSourceKey.CCMIXTER -> resolveCcMixter(track, preferLossless)
                     WebSourceKey.WIKIMEDIA -> resolveWikimedia(track)
                     WebSourceKey.QQ -> resolveQQ(track, preferLossless)
-                    WebSourceKey.KUGOU -> resolveKugou(track)
+                    WebSourceKey.KUGOU -> resolveKugou(track, preferLossless)
+                    WebSourceKey.MUSICDL -> resolveService(track)
                 }
             }
         }
 
     // ---------- 各音源 ----------
+
+    /**
+     * 本机音源服务：搜索阶段服务就已把直链解析并验证好，这里不再发任何解析请求，
+     * 直接引用 /api/stream/<token> 代理地址，交给播放缓存 / 下载器拉取音频。
+     */
+    private fun resolveService(track: OnlineTrack): AudioTarget {
+        val url = track.extra.directUrl
+        if (!url.startsWith("http")) throw IOException("音源服务地址不可用")
+        val ext = normalizeExt(track.extra.ext.ifBlank { "mp3" })
+        val lossless = ext in setOf("flac", "wav", "ape", "alac")
+        return AudioTarget(
+            url = url,
+            ext = ext,
+            bitrateKbps = if (lossless) 0 else 320,
+            quality = if (lossless) "flac" else "320k",
+            sizeBytes = track.extra.sizeBytes,
+            provider = "本机音源服务"
+        )
+    }
 
     private fun resolveNetease(track: OnlineTrack, preferLossless: Boolean): AudioTarget {
         if (preferLossless) {
@@ -100,7 +120,7 @@ class OnlineMusicResolver {
                 provider = "网易云 · 外链播放地址"
             )
         }
-        throw IOException("网易云这首没有可公开访问的音频（可能需要会员）")
+        throw IOException("该曲目暂无可用的公开音频地址")
     }
 
     private fun resolveNeteaseMirror(songId: String): AudioTarget? {
@@ -301,7 +321,7 @@ class OnlineMusicResolver {
                 )
             }
         }
-        throw IOException("QQ 音乐：需要会员或该曲目未开放公开播放")
+        throw IOException("QQ 音乐：该曲目暂无可用的公开音频地址")
     }
 
     private fun qqVkey(mid: String, filename: String): String? {
@@ -339,26 +359,55 @@ class OnlineMusicResolver {
         }
     }
 
-    private fun resolveKugou(track: OnlineTrack): AudioTarget {
-        val url = "http://m.kugou.com/app/i/getSongInfo.php".toHttpUrlOrNull()!!.newBuilder()
-            .addQueryParameter("cmd", "playInfo")
-            .addQueryParameter("hash", track.sourceId)
-            .build()
-        val root = json(Request.Builder().url(url).header("Referer", "https://m.kugou.com/").build())
-        val direct = root.optString("url")
-        if (!direct.startsWith("http")) {
-            throw IOException("酷狗音乐：${root.optString("error").ifBlank { "该曲目没有公开播放地址（可能需要会员）" }}")
+    private fun resolveKugou(track: OnlineTrack, preferLossless: Boolean): AudioTarget {
+        // 搜索结果里版权歌曲往往带 SQ/HQ hash（无损/高品质），但 sourceId 是普通 hash。
+        // 实测：SQ 无损档对版权歌曲几乎必然返回「需要付费」，而 HQ / 普通 128K 有时是
+        // 公开发布的。因此「非无损优先」时跳过 SQ，直接试公开概率更高的档位 —— 这也让
+        // 上层 downloadOnlineTrack 的 preferLossless=false 回落对酷狗真正生效（此前
+        // 两次解析试的是同一组 hash，等于没回落）。
+        val all = linkedMapOf(
+            "SQ" to track.extra.sqHash,
+            "HQ" to track.extra.hqHash,
+            "" to track.sourceId
+        ).filter { !it.value.isNullOrBlank() }
+        val withoutSq = all.filterKeys { it != "SQ" }
+        val candidates = if (preferLossless || withoutSq.isEmpty()) all else withoutSq
+        var lastError = ""
+        for ((tier, hash) in candidates) {
+            try {
+                val url = "http://m.kugou.com/app/i/getSongInfo.php".toHttpUrlOrNull()!!.newBuilder()
+                    .addQueryParameter("cmd", "playInfo")
+                    .addQueryParameter("hash", hash)
+                    .build()
+                val root = json(Request.Builder().url(url).header("Referer", "https://m.kugou.com/").build())
+                val direct = root.optString("url")
+                if (!direct.startsWith("http")) {
+                    // 不透传平台返回的「需要付费 / 会员」文案：App 本身没有付费通道，
+                    // 显示出来只会误导用户以为付费就能下。统一改为中性说明。
+                    val raw = root.optString("error")
+                    lastError = if (raw.contains("付费") || raw.contains("会员") ||
+                        raw.contains("vip", true) || raw.contains("收费")) "" else raw
+                    continue
+                }
+                val ext = normalizeExt(root.optString("extName").ifBlank { "mp3" })
+                val bitrate = root.optInt("bitRate", 0)
+                return AudioTarget(
+                    url = direct,
+                    ext = ext,
+                    bitrateKbps = bitrate,
+                    quality = when {
+                        ext.equals("flac", true) || bitrate >= 900 -> "flac"
+                        bitrate > 128 -> "320k"
+                        else -> "128k"
+                    },
+                    sizeBytes = root.optLong("fileSize", 0L),
+                    provider = "酷狗 · 移动端公开接口${if (tier.isNotBlank()) " · $tier" else ""}"
+                )
+            } catch (_: Throwable) {
+                // 换下一个 hash 试
+            }
         }
-        val ext = normalizeExt(root.optString("extName").ifBlank { "mp3" })
-        val bitrate = root.optInt("bitRate", 0)
-        return AudioTarget(
-            url = direct,
-            ext = ext,
-            bitrateKbps = bitrate,
-            quality = if (bitrate <= 128) "128k" else "320k",
-            sizeBytes = root.optLong("fileSize", 0L),
-            provider = "酷狗 · 移动端公开接口"
-        )
+        throw IOException("酷狗音乐：${lastError.ifBlank { "该曲目暂无可用的公开音频地址" }}")
     }
 
     // ---------- HTTP ----------

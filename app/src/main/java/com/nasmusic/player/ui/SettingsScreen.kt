@@ -1,7 +1,12 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package com.nasmusic.player.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.documentfile.provider.DocumentFile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -60,10 +66,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.nasmusic.player.core.AUDIO_EXTENSIONS
+import com.nasmusic.player.core.DownloadFolder
 import com.nasmusic.player.core.formatDuration
 import com.nasmusic.player.core.formatSize
 import com.nasmusic.player.data.LyricsSource
@@ -82,7 +90,8 @@ fun SettingsScreen(
     val settings by vm.settingsState.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
     val sleepRemaining by playerVm.sleepRemainingMs.collectAsStateWithLifecycle()
-
+    // 歌词源地址随服务自动探测结果刷新，显示的就是实际生效的原地址
+    val musicDlBaseUrl by vm.musicDlBaseUrl.collectAsStateWithLifecycle()
     var cacheVersion by remember { mutableStateOf(0) }
     var cacheInfo by remember { mutableStateOf(0 to 0L) }
     var limit by remember(settings.cacheLimitMb) { mutableStateOf(settings.cacheLimitMb.toFloat()) }
@@ -304,7 +313,7 @@ fun SettingsScreen(
             )
             SettingSwitchRow(
                 "封面取色背景",
-                "根据当前专辑封面调整播放页渐变，换歌平滑过渡；关闭则只用主题色",
+                "默认关闭，播放页始终使用你选中的固定主题色；开启后才随专辑封面换色",
                 settings.artworkTint
             ) { vm.setArtworkTint(it) }
             SettingSwitchRow(
@@ -495,7 +504,83 @@ fun SettingsScreen(
             )
         }
 
-        // 网络音乐源入口已上移到首页顶栏（竖屏）与发现页顶部 Tab（横屏），
+        // 搜索结果 / 网络音源下载目录：输入框右侧「+」打开系统文件夹选择器，
+        // 选中的目录树会真正作为写入目标（不再只是填一个地址）。
+        SectionCard("搜索下载文件夹", Icons.Default.Folder) {
+            val context = LocalContext.current
+            var folderInput by remember(settings.downloadFolder) { mutableStateOf(settings.downloadFolder) }
+            // 本次新选中的目录，点「保存」时写入；未新选时沿用已保存的目录。
+            var pendingTree by rememberSaveable { mutableStateOf<String?>(null) }
+            val treeLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+                pendingTree = uri.toString()
+                // 清空子目录输入：直接存到所选文件夹，用户需要时再自行填子目录名。
+                folderInput = ""
+            }
+            val activeTree = pendingTree ?: settings.downloadTreeUri
+            val pickedLabel = remember(activeTree) {
+                if (activeTree.isBlank()) null
+                else runCatching {
+                    DocumentFile.fromTreeUri(context, Uri.parse(activeTree))?.name
+                }.getOrNull() ?: "已选文件夹"
+            }
+            Text("下载保存位置", style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedTextField(
+                    value = folderInput,
+                    onValueChange = { folderInput = it },
+                    placeholder = { Text(DownloadFolder.DEFAULT) },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = { treeLauncher.launch(null) }) {
+                            Icon(Icons.Default.Add, contentDescription = "选择本地文件夹")
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(onClick = { vm.setDownloadFolder(folderInput, activeTree) }) { Text("保存") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Column(Modifier.weight(1f)) {
+                    if (pickedLabel != null) {
+                        Text(
+                            "已选文件夹：$pickedLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            if (folderInput.isBlank()) "直接保存到该文件夹"
+                            else "子目录：${DownloadFolder.displayPath(folderInput)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    } else {
+                        Text(
+                            DownloadFolder.displayPath(folderInput),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                TextButton(onClick = {
+                    pendingTree = null
+                    vm.setDownloadFolder(DownloadFolder.DEFAULT, "")
+                }) { Text("恢复默认") }
+            }
+            InfoText(
+                "点右侧「+」用系统文件夹选择器直接选目录，保存后在线搜索结果与网络音源歌曲都下载到该目录；" +
+                    "输入框可另填其下的子目录名（可用 / 分隔多级），留空即直接保存。未选目录时下载到「音乐」目录下的这个文件夹。" +
+                    "为空或含非法字符时自动回落到 NasMusic；仅对保存后的新下载生效，已下载的文件不会移动。",
+                Modifier.padding(top = 6.dp)
+            )
+        }
+
         // 设置页不再重复展示，避免多音源入口分散。
 
         SectionCard("在线歌词", Icons.Default.MusicNote, collapsible = true) {
@@ -520,9 +605,16 @@ fun SettingsScreen(
                 }
             }
             InfoText(
-                "自动模式同时检索 LRCLIB 与网易云音乐；下载歌词时会一并保存匹配到的专辑封面，" +
-                    "两者都放在应用私有目录，不写入系统媒体库。播放页可手动搜索并挑选版本。",
+                "下载歌词优先使用「搜索歌曲的下载源」已解析好的歌词（/api/lyric/<token>，与播放、下载、封面同一条服务端链路），" +
+                    "下载到本地的歌曲也会记住这条原地址，可随时重新下载；服务端没有歌词时才回落到 LRCLIB 与网易云音乐。" +
+                    "下载歌词时会一并保存同一音源的专辑封面，两者都放在应用私有目录，不写入系统媒体库。播放页可手动搜索并挑选版本。",
                 Modifier.padding(top = 6.dp)
+            )
+            Text(
+                "歌词源地址：$musicDlBaseUrl/api/lyric/<token>",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
             )
             Text(
                 "时间偏移：${settings.lyricsOffsetMs} ms",

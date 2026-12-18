@@ -1,18 +1,14 @@
 package com.nasmusic.player.data
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import com.nasmusic.player.core.SettingsStore
 import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.mimeForName
 import com.nasmusic.player.core.parseNasUri
 import com.nasmusic.player.core.suspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.io.IOException
 import java.util.Locale
 
@@ -28,7 +24,8 @@ import java.util.Locale
  */
 class SongDownloader(
     private val context: Context,
-    private val nasRepository: NasRepository
+    private val nasRepository: NasRepository,
+    private val settings: SettingsStore
 ) {
     /**
      * @return 下载完成后媒体库中的本地 content:// Uri
@@ -59,28 +56,19 @@ class SongDownloader(
                 val total = runCatching { access.length }.getOrDefault(0L)
                 val fileName = buildFileName(song)
                 val mime = song.mimeType.ifBlank { mimeForName(fileName) }
-                val values = ContentValues().apply {
-                    put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
-                    put(MediaStore.Audio.Media.MIME_TYPE, mime)
-                    put(MediaStore.Audio.Media.TITLE, song.title)
-                    put(MediaStore.Audio.Media.ARTIST, song.artist)
-                    put(MediaStore.Audio.Media.ALBUM, song.album)
-                    if (song.durationMs > 0) put(MediaStore.Audio.Media.DURATION, song.durationMs)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        put(MediaStore.Audio.Media.RELATIVE_PATH, DOWNLOAD_RELATIVE_PATH)
-                        put(MediaStore.Audio.Media.IS_PENDING, 1)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        put(MediaStore.Audio.Media.DATA, legacyFilePath(fileName))
-                    }
-                }
-                val uri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: throw IOException("无法在音乐目录创建文件")
+                // 与在线搜索下载共用同一个下载文件夹设置（含系统文件夹选择器的目录）。
+                val sink = DownloadSink(context, settings).open(
+                    fileName = fileName,
+                    mime = mime,
+                    title = song.title,
+                    artist = song.artist,
+                    album = song.album,
+                    durationMs = song.durationMs
+                )
 
                 var written = 0L
                 try {
-                    val out = context.contentResolver.openOutputStream(uri)
-                        ?: throw IOException("无法写入下载文件")
+                    val out = sink.output()
                     out.use { os ->
                         val buf = ByteArray(MAX_CHUNK)
                         var chunk = FIRST_CHUNK
@@ -102,18 +90,10 @@ class SongDownloader(
                         }
                     }
                     if (written <= 0) throw IOException("没有读取到音频数据，请检查音源连接")
-                    // 低版本 MediaStore 由 DATA 列指向文件，写入后触发媒体扫描；
-                    // Q+ 通过 IS_PENDING=0 让文件对其它应用可见。
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val published = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
-                        context.contentResolver.update(uri, published, null, null)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        context.contentResolver.notifyChange(uri, null)
-                    }
-                    uri
+                    sink.publish()
+                    sink.uri
                 } catch (e: Throwable) {
-                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    sink.discard()
                     throw e
                 }
             } finally {
@@ -122,16 +102,7 @@ class SongDownloader(
         }
     }
 
-    private fun legacyFilePath(fileName: String): String {
-        @Suppress("DEPRECATION")
-        val root = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), FOLDER_NAME)
-        if (!root.exists()) root.mkdirs()
-        return File(root, fileName).absolutePath
-    }
-
     companion object {
-        private const val FOLDER_NAME = "NasMusic"
-        private val DOWNLOAD_RELATIVE_PATH = "${Environment.DIRECTORY_MUSIC}/$FOLDER_NAME"
         private const val FIRST_CHUNK = 96 * 1024
         private const val MAX_CHUNK = 512 * 1024
 

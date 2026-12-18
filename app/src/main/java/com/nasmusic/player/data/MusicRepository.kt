@@ -48,6 +48,14 @@ class MusicRepository(
      */
     private val ephemeralSongs = java.util.concurrent.ConcurrentHashMap<String, Song>()
 
+    /**
+     * 最近由「下载完成」直接登记的曲目：id -> 登记时间。
+     * MediaStore 把新文件标记为 IS_MUSIC 有短暂延迟，这段时间里 scanLocal()
+     * 的 deleteStaleLocalMedia 会把刚登记的条目误判成「已删除」清掉，
+     * 表现就是列表闪一下又消失、必须再手动刷新一次。这里给它们一个保护窗口。
+     */
+    private val recentDownloads = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun rememberEphemeral(song: Song) {
         ephemeralSongs[song.id] = song
         if (ephemeralSongs.size > 200) {
@@ -159,6 +167,94 @@ class MusicRepository(
 
     suspend fun saveSongs(songs: List<Song>) =
         withContext(Dispatchers.IO) { dao.upsert(songs.map { it.toEntity() }) }
+
+    /**
+     * 下载完成后立刻把文件登记进曲库，让音乐列表在下载的同一瞬间刷新。
+     *
+     * 以前只调用 scanLocal()，而 MediaStore 对新写入文件的 IS_MUSIC 标记有延迟，
+     * 经常要用户再点一次「重新扫描」才出现；用 SAF 选中的自定义目录更是完全
+     * 不进 MediaStore。这里直接拿下载器返回的真实 URI 建索引：
+     * - MediaStore 音频 URI → id 与 scanLocal() 完全一致（local:<mediaId>），后续扫描幂等覆盖；
+     * - SAF document URI → doc:<uri>，与 scanFolder() 的口径一致。
+     * 元数据用下载时已知的信息填好，随后的延迟扫描只负责补齐系统读出的时长/专辑封面。
+     */
+    suspend fun registerDownload(
+        uri: Uri,
+        title: String,
+        artist: String,
+        album: String,
+        durationMs: Long,
+        mimeType: String,
+        folder: String
+    ): Song = withContext(Dispatchers.IO) {
+        val text = uri.toString()
+        val isMediaStore = text.startsWith(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.toString())
+        val id = if (isMediaStore) "local:${ContentUris.parseId(uri)}" else "doc:$text"
+        var resolvedFolder = folder
+        var artwork: String? = null
+        var size = 0L
+        var systemDuration = 0L
+        if (isMediaStore) {
+            val projection = mutableListOf(
+                MediaStore.Audio.Media.SIZE,
+                MediaStore.Audio.Media.DURATION,
+                MediaStore.Audio.Media.ALBUM_ID
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                projection += MediaStore.Audio.Media.RELATIVE_PATH
+            }
+            runCatching {
+                resolver.query(uri, projection.toTypedArray(), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        size = c.lng(MediaStore.Audio.Media.SIZE)
+                        systemDuration = c.lng(MediaStore.Audio.Media.DURATION)
+                        val albumId = c.lng(MediaStore.Audio.Media.ALBUM_ID)
+                        if (albumId > 0) {
+                            artwork = ContentUris.withAppendedId(
+                                Uri.parse("content://media/external/audio/albumart"), albumId
+                            ).toString()
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            c.str(MediaStore.Audio.Media.RELATIVE_PATH)
+                                .takeIf { it.isNotBlank() }?.let { resolvedFolder = it.trimEnd('/') }
+                        }
+                    }
+                }
+            }
+        } else {
+            size = runCatching {
+                resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.lng(android.provider.OpenableColumns.SIZE) else 0L }
+            }.getOrDefault(0L) ?: 0L
+        }
+        val entity = SongEntity(
+            id = id,
+            title = title,
+            uri = text,
+            artist = artist,
+            album = album,
+            durationMs = if (systemDuration > 0) systemDuration else durationMs,
+            sourceType = SourceType.LOCAL.name,
+            folder = resolvedFolder,
+            artworkUri = artwork,
+            sizeBytes = size,
+            lastModified = System.currentTimeMillis(),
+            mimeType = mimeType
+        )
+        dao.upsert(listOf(entity))
+        recentDownloads[id] = System.currentTimeMillis()
+        entity.toSong()
+    }
+
+    /** 保护窗口内的下载条目：既不被 stale 清理误删，也不会无限期保留失效记录。 */
+    private fun protectedIds(): List<String> {
+        val now = System.currentTimeMillis()
+        val iterator = recentDownloads.entries.iterator()
+        while (iterator.hasNext()) {
+            if (now - iterator.next().value > RECENT_DOWNLOAD_KEEP_MS) iterator.remove()
+        }
+        return recentDownloads.keys.toList()
+    }
 
     /** 按当前规则立即清库（只删本应用索引，不动磁盘文件），返回移除数量。 */
     suspend fun purgeFiltered(): Int = withContext(Dispatchers.IO) {
@@ -289,8 +385,10 @@ class MusicRepository(
                     old.artist != new.artist || old.album != new.album
             }
             if (changed.isNotEmpty()) dao.upsert(changed)
-            // 仅清理由 MediaStore 建立、但设备上已删除的记录；不影响手动添加的文件夹曲目
-            found.map { it.id }.chunked(500).forEach { dao.deleteStaleLocalMedia(it) }
+            // 仅清理由 MediaStore 建立、但设备上已删除的记录；不影响手动添加的文件夹曲目。
+            // 追加最近下载条目，避免系统尚未标记 IS_MUSIC 的窗口期把新歌清掉。
+            (found.map { it.id } + protectedIds()).distinct().chunked(500)
+                .forEach { dao.deleteStaleLocalMedia(it) }
         }
         purgeFiltered()
         found.size
@@ -340,7 +438,8 @@ class MusicRepository(
             dao.upsert(found)
             // 按文件夹限定清理范围：只删除当前文件夹内已失效的条目，
             // 否则添加第二个文件夹会把第一个文件夹导入的歌曲一起删掉。
-            found.map { it.id }.chunked(500).forEach { dao.deleteStaleFolderIn(folderName, it) }
+            (found.map { it.id } + protectedIds()).distinct().chunked(500)
+                .forEach { dao.deleteStaleFolderIn(folderName, it) }
         }
         purgeFiltered()
         found.size
@@ -358,4 +457,9 @@ class MusicRepository(
 
     private fun String.cleanUnknown(): String =
         if (isBlank() || this == "<unknown>" || equals("unknown", true)) "" else this
+
+    private companion object {
+        /** 下载条目的保护窗口，覆盖 MediaStore 索引延迟即可，不宜过长。 */
+        const val RECENT_DOWNLOAD_KEEP_MS = 2 * 60 * 1000L
+    }
 }

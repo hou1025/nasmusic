@@ -374,6 +374,8 @@ private fun GroupedSongList(
             }.thenBy { it.title.lowercase() }
         )
     }
+    // 长按歌曲行弹出与 MoreVert 相同的操作菜单（含删除本地文件）。
+    var menuSongId by remember { mutableStateOf<String?>(null) }
 
     // 字母 -> 列表首个位置（含可能的来源筛选栏占位项）
     val headerOffset = if (hasNetwork) 1 else 0
@@ -439,9 +441,17 @@ private fun GroupedSongList(
                 song = song,
                 playing = state.currentSong?.id == song.id,
                 onClick = { playerVm.playSongs(shown, shown.indexOf(song)) },
+                onLongClick = { menuSongId = song.id },
                 trailing = {
                     SongOptionsMenu(
                         vm = vm, playerVm = playerVm, song = song,
+                        onAddToPlaylist = { onAddToPlaylist(song) },
+                        onEditTags = { onEditTags(song) }
+                    )
+                    SongLongPressMenu(
+                        vm = vm, playerVm = playerVm, song = song,
+                        expanded = menuSongId == song.id,
+                        onDismiss = { menuSongId = null },
                         onAddToPlaylist = { onAddToPlaylist(song) },
                         onEditTags = { onEditTags(song) }
                     )
@@ -478,17 +488,26 @@ private fun SongList(
         Box(modifier, contentAlignment = Alignment.Center) { EmptyState(emptyText) }
         return
     }
+    var menuSongId by remember { mutableStateOf<String?>(null) }
     LazyColumn(modifier = modifier, state = listState) {
         items(songs, key = { it.id }) { song ->
             SongRow(
                 song = song,
                 playing = state.currentSong?.id == song.id,
                 onClick = { playerVm.playSongs(songs, songs.indexOf(song)) },
+                onLongClick = { menuSongId = song.id },
                 trailing = {
                     SongOptionsMenu(
                         vm = vm,
                         playerVm = playerVm,
                         song = song,
+                        onAddToPlaylist = { onAddToPlaylist(song) },
+                        onEditTags = { onEditTags(song) }
+                    )
+                    SongLongPressMenu(
+                        vm = vm, playerVm = playerVm, song = song,
+                        expanded = menuSongId == song.id,
+                        onDismiss = { menuSongId = null },
                         onAddToPlaylist = { onAddToPlaylist(song) },
                         onEditTags = { onEditTags(song) }
                     )
