@@ -1,4 +1,7 @@
-// 歌曲列表组件：LazyForEach 数据源 + 点击回调。
+// 歌曲列表组件（V2）：LazyForEach 数据源 + @Param 输入 + @Event 选择回调。
+// 第三批改造：由 @Component/@Prop/@Link 迁移到 @ComponentV2/@Param/@Event，与 V2 页面一致，
+// 取消 V1 的 $ 双向绑定；选中态由父级传入。
+// 待 DevEco 编译验证（本机无 DevEco SDK，仅静态自查）。
 import { Song, sourceLabel, displayArtist } from '../model/Song';
 import { formatTime } from './PlayerBar';
 
@@ -37,20 +40,26 @@ export class SongDataSource implements IDataSource {
   }
 }
 
-@Component
+@ComponentV2
 export struct SongList {
-  @Watch('onSongsChanged')
-  @Prop songs: Song[] = [];
-  @Link selectedId: string;
-  onSelect: (song: Song, index: number) => void = () => {};
+  @Param songs: Song[] = [];
+  @Param selectedId: string = '';
+  @Param favoriteIds: string[] = [];
+  @Event onSelect: (song: Song, index: number) => void = () => {};
+  @Event onToggleFavorite: (song: Song) => void = () => {};
   private dataSource: SongDataSource = new SongDataSource();
 
-  aboutToAppear(): void {
-    this.onSongsChanged();
-  }
-
+  @Monitor('songs')
   onSongsChanged(): void {
     this.dataSource.update(this.songs);
+  }
+
+  aboutToAppear(): void {
+    this.dataSource.update(this.songs);
+  }
+
+  private isFavorite(id: string): boolean {
+    return this.favoriteIds.indexOf(id) >= 0;
   }
 
   build() {
@@ -73,6 +82,12 @@ export struct SongList {
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
+
+            Text(this.isFavorite(song.id) ? '♥' : '♡')
+              .fontSize(15)
+              .fontColor(this.isFavorite(song.id) ? '#FFF44336' : '#FF999999')
+              .margin({ left: 8 })
+              .onClick(() => this.onToggleFavorite(song))
 
             Text(formatTime(song.durationMs))
               .fontSize(11)

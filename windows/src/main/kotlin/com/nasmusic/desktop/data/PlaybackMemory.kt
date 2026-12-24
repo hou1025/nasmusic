@@ -5,13 +5,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 
-/** 上次播放的快照：队列、当前下标、进度、音量。 */
+/** 上次播放的快照：队列、当前下标、进度、音量、播放模式。 */
 @Serializable
 data class PlaybackSnapshot(
     val songIds: List<String> = emptyList(),
     val index: Int = 0,
     val positionMs: Long = 0L,
-    val volume: Double = 1.0
+    val volume: Double = 1.0,
+    /** 存枚举名字符串：老快照缺该字段时默认值保证向后兼容，读取端 valueOf 失败回落顺序。 */
+    val playMode: String = "SEQUENTIAL"
 )
 
 /**

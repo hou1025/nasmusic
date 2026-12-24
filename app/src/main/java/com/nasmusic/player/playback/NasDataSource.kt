@@ -133,9 +133,16 @@ class NasDataSource(private val nasRepository: NasRepository) : BaseDataSource(t
                     filled += n
                 }
             }
-            if (filled <= 0) {
-                reachedEof = true
-                return C.RESULT_END_OF_INPUT
+            if (filled == 0) {
+                // readAt 的 -1 表示「本次一个字节都没拿到」（FN Connect 抖动/连接重置），
+                // 不是文件读完。只有确认已到物理文件尾才上报 EOF；否则抛 IOException
+                // 让 Media3 重试，避免歌没放完就自动跳下一首。
+                val physicalEnd = totalLength > 0 && currentPosition >= totalLength
+                if (physicalEnd) {
+                    reachedEof = true
+                    return C.RESULT_END_OF_INPUT
+                }
+                throw IOException("网络读取暂时无数据，位置 $currentPosition")
             }
             val reachedPhysicalEnd = totalLength > 0 && currentPosition + filled >= totalLength
             // 只有真到文件尾才把剩余量修正为实际读到的字节数。长度未知时（bytesRemaining

@@ -33,3 +33,13 @@ export function sourceSubtitle(source: NasSource): string {
   }
   return source.baseUrl.length > 0 ? source.baseUrl : sourceLabel(source.type);
 }
+
+/** 显式字段拷贝：替代 ArkTS 不支持的对象展开。 */
+export function cloneNasSource(s: NasSource): NasSource {
+  return {
+    id: s.id, name: s.name, type: s.type, baseUrl: s.baseUrl,
+    host: s.host, port: s.port, share: s.share, rootPath: s.rootPath,
+    username: s.username, passwordEncrypted: s.passwordEncrypted,
+    anonymous: s.anonymous, lastScanAt: s.lastScanAt
+  };
+}

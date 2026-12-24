@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -252,28 +253,33 @@ fun SimpleTopBar(
 fun AppSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
+    onSearch: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val metrics = LocalCarMetrics.current
+    // 手机竖屏紧凑化（用户反馈搜索框占太高）；车机/横屏保持原 metrics 值不变。
+    val barHeight = if (metrics.enabled) metrics.searchHeight else 42.dp
+    val iconGap = if (metrics.enabled) 10.dp else 6.dp
+    val padH = if (metrics.enabled) 14.dp else 10.dp
     Surface(
-        modifier = modifier.fillMaxWidth().height(metrics.searchHeight),
-        shape = RoundedCornerShape(metrics.searchHeight / 2),
+        modifier = modifier.fillMaxWidth().height(barHeight),
+        shape = RoundedCornerShape(barHeight / 2),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 2.dp,
         shadowElevation = 2.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
+            modifier = Modifier.padding(horizontal = padH),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 Icons.Default.Search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size((metrics.searchHeight.value * 0.4f).dp)
+                modifier = Modifier.size((barHeight.value * 0.4f).dp)
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(iconGap))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
                     Text(
@@ -293,6 +299,7 @@ fun AppSearchBar(
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearch(query) }),
                     modifier = Modifier.fillMaxWidth()
                 )
             }

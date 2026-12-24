@@ -9,3 +9,11 @@
 .cxx
 local.properties
 /g
+**/build/
+**/.gradle/
+**/.hvigor/
+/.debug/
+/.workbuddy/
+/旧版本备份/
+/NasMusic-*.apk
+*.zip

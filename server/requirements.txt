@@ -1,0 +1,7 @@
+flask>=3.0,<4.0
+musicdl>=2.12,<3.0
+requests>=2.31
+
+# 验证记录（P2-D）：桌面原工程实测 flask 3.x + musicdl 2.14.2 + requests 2.31 可用。
+# musicdl 2.14 起部分 client 的 _search 去掉了 progress_id 参数，app.py 的 _safe_search
+# 已用 inspect.signature 做兼容，故下限保留 2.12；上界 <3 防止未验证的大版本破坏兼容。

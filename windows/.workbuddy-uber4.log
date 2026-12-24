@@ -1,0 +1,24 @@
+xargs: environment is too large for exec
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :checkKotlinGradlePluginConfigurationErrors
+> Task :generateComposeResClass UP-TO-DATE
+> Task :convertXmlValueResourcesForMain NO-SOURCE
+> Task :copyNonXmlValueResourcesForMain NO-SOURCE
+> Task :prepareComposeResourcesTaskForMain NO-SOURCE
+> Task :generateResourceAccessorsForMain NO-SOURCE
+> Task :processResources UP-TO-DATE
+
+> Task :compileKotlin
+w: file:///C:/Users/Administrator/WorkBuddy/2026-11-10-20-36-34/MusicPlayerApp/windows/src/main/kotlin/com/nasmusic/desktop/ui/NowPlayingPane.kt:241:35 'VolumeUp: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.VolumeUp
+
+> Task :compileJava NO-SOURCE
+> Task :classes UP-TO-DATE
+> Task :jar
+> Task :flattenJars
+
+> Task :packageUberJarForCurrentOS
+The jar is written to C:\Users\Administrator\WorkBuddy\2026-11-10-20-36-34\MusicPlayerApp\windows\build\compose\jars\“Ù¿÷-windows-x64-2.3.10.jar
+
+BUILD SUCCESSFUL in 33s
+7 actionable tasks: 5 executed, 2 up-to-date

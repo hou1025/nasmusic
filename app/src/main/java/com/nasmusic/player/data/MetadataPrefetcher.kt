@@ -2,7 +2,6 @@ package com.nasmusic.player.data
 
 import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.suspendCatching
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,26 +93,16 @@ class MetadataPrefetcher(
     private suspend fun prefetchLyrics(song: Song) = withContext(Dispatchers.IO) {
         val durationSec = (song.durationMs / 1000L).toInt()
         val candidates = suspendCatching {
-            lyricsFetcher.searchFast(song.title, song.artist, durationSec, LyricsSource.AUTO)
+            lyricsFetcher.searchFast(song.title, song.artist, durationSec, LyricsSource.SERVICE)
         }.getOrNull().orEmpty()
         if (candidates.isEmpty()) return@withContext
-        // 达标候选优先；其中自带歌词的（LRCLIB / 已预取的网易云）排最前，落盘零网络；
-        // 需要二次取词的网易云候选放后面。最多试前 3 个，避免无谓请求。
-        val qualified = lyricsFetcher.bestMatch(candidates, song.title, song.artist, durationSec)
-        val ranked = candidates
-            .filter { qualified == null || it.key == qualified.key ||
-                lyricsFetcher.bestMatch(listOf(it), song.title, song.artist, durationSec) != null }
-            .sortedByDescending { it.lrc?.isNotBlank() == true }
-            .take(3)
-        for (candidate in ranked) {
-            val ready = suspendCatching { lyricsFetcher.prefetch(listOf(candidate)).firstOrNull() ?: candidate }
-                .getOrDefault(candidate)
-            val text = runCatching { lyricsFetcher.fetch(ready) }.getOrNull()
-            if (text.isNullOrBlank()) continue
-            val uri = lyricsStore.save(song.id, text)
-            musicRepository.setLyricsUri(song.id, uri)
-            return@withContext
-        }
+        // 与播放页自动下载同一套「按匹配分逐个尝试、取第一个真有歌词」逻辑：
+        // 匹配分最高的候选常无歌词，逐个试到有词为止（最多 5 个）。
+        val resolved = suspendCatching {
+            lyricsFetcher.fetchBestAvailable(candidates, song.title, song.artist, durationSec)
+        }.getOrNull() ?: return@withContext
+        val uri = lyricsStore.save(song.id, resolved.second)
+        musicRepository.setLyricsUri(song.id, uri)
     }
 
     /** 封面：先查缓存（跳过已有），再落盘并回填数据库。失败静默。 */

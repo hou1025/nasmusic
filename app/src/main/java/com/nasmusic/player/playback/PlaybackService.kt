@@ -15,6 +15,7 @@ import androidx.media3.common.C
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -367,20 +368,36 @@ class PlaybackService : MediaSessionService() {
 
     private fun saveState() {
         val p = player ?: return
-        // 在主线程只做 O(1) 的标量读取：队列 id 拼接 + SharedPreferences 写全部挪到 IO 线程。
-        // 大队列（几千首）时旧实现每秒在主线程拼几万字符，是周期性的掉帧/音频抖动来源。
-        val ids = (0 until p.mediaItemCount).mapNotNull { p.getMediaItemAt(it).mediaId }
-        if (ids.isEmpty()) return
-        val snapshot = SavedPlayback(
-            ids = ids,
-            index = p.currentMediaItemIndex.coerceIn(0, ids.lastIndex),
-            positionMs = p.currentPosition,
-            repeatMode = p.repeatMode,
-            shuffle = p.shuffleModeEnabled,
-            currentId = p.currentMediaItem?.mediaId.orEmpty()
-                .ifBlank { ids.getOrNull(p.currentMediaItemIndex).orEmpty() }
-        )
-        scope.launch(Dispatchers.IO) { container.playbackState.save(snapshot) }
+        // 主线程严格 O(1)：只读取标量，并抓取一次不可变 Timeline 快照。
+        // 关键：Timeline 是 Media3 的不可变值对象，可在 IO 线程安全地遍历 window 取 mediaId，
+        // 不会与主线程的队列修改（setMediaItems/replaceMediaItem）产生并发竞态。
+        // 旧实现在主线程 (0 until mediaItemCount).mapNotNull{ getMediaItemAt(it) } 遍历整条队列，
+        // 数千首时在 debounce 回调里是实打实的 O(n)，与「只做 O(1) 读取」的注释不符，是周期性
+        // 掉帧/音频抖动的来源。现在队列 id 的 O(n) 拼接全部放到 IO 线程基于快照完成。
+        val timeline = p.currentTimeline
+        val rawIndex = p.currentMediaItemIndex
+        val positionMs = p.currentPosition
+        val repeatMode = p.repeatMode
+        val shuffle = p.shuffleModeEnabled
+        // currentId 也在主线程标量取好（currentMediaItem 是 O(1)），避免 IO 线程再碰 Player。
+        val currentId = p.currentMediaItem?.mediaId.orEmpty()
+        scope.launch(Dispatchers.IO) {
+            // 每个线程使用独立的 Window 实例：Timeline.getWindow 会写入传入的 Window 对象。
+            val window = Timeline.Window()
+            val ids = (0 until timeline.windowCount).mapNotNull { i ->
+                timeline.getWindow(i, window).mediaItem?.mediaId?.takeIf { it.isNotBlank() }
+            }
+            if (ids.isEmpty()) return@launch
+            val snapshot = SavedPlayback(
+                ids = ids,
+                index = rawIndex.coerceIn(0, ids.lastIndex),
+                positionMs = positionMs,
+                repeatMode = repeatMode,
+                shuffle = shuffle,
+                currentId = currentId.ifBlank { ids.getOrNull(rawIndex).orEmpty() }
+            )
+            container.playbackState.save(snapshot)
+        }
     }
 
     companion object {

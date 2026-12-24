@@ -1,12 +1,11 @@
 // 播放服务：基于 @ohos.multimedia.media 的 AVPlayer 封装 + 持续后台任务骨架。
 // 说明：HarmonyOS 没有 Android 式前台服务通知，等效方案是 AUDIO 持续任务 + AVSession 锁屏控制；
 // AVSession 对接与真机后台保活验证留作 TODO。
-import { media } from '@ohos.multimedia.media';
-import { common } from '@kit.AbilityKit';
+import media from '@ohos.multimedia.media';
+import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { backgroundTaskManager } from '@ohos.resourceschedule.backgroundTaskManager';
-import { wantAgent } from '@ohos.wantAgent';
+import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
 import { Song, emptySong, toPlaybackUri } from '../model/Song';
 
 const DOMAIN: number = 0x4E4D;
@@ -168,7 +167,7 @@ export class PlaybackService {
         operationType: wantAgent.OperationType.START_ABILITY,
         requestCode: 0
       };
-      const agent: wantAgent.WantAgent = await wantAgent.getWantAgent(info);
+      const agent: WantAgent = await wantAgent.getWantAgent(info);
       await backgroundTaskManager.startBackgroundRunning(
         this.requireContext(), backgroundTaskManager.BackgroundMode.AUDIO, agent
       );

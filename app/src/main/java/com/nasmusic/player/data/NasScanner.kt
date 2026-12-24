@@ -292,6 +292,12 @@ class NasScanner(
                 page++
             }
 
+            // 空结果保护：服务端重建索引/网关返回空 data 时 allTracks 会是空列表，
+            // 此时执行 replaceNasSongs 会把该源已入库的歌全部删光。降级为不动库。
+            if (allTracks.isEmpty()) {
+                onProgress(ScanProgress(false, source.id, 0, 0, "飞牛服务返回空列表，已保留原有曲库"))
+                return@withContext 0
+            }
             // 先把元数据立即入库：列表无需等待封面网络请求即可显示歌曲。
             // 封面改为入库后批量回填，且只更新 artworkUri 一列，不重写整首歌。
             val songs = mutableListOf<Song>()
@@ -411,6 +417,19 @@ class NasScanner(
             }
         }
 
+        // 空结果保护：在线服务抖动返回空列表时整源替换会清空该源所有歌曲。
+        // 命中 MAX_SONGS 上限也说明列表不完整，改为增量 upsert 保住已有数据。
+        if (songs.isEmpty() || remote.size >= 5000) {
+            nasRepository.upsertSongs(songs)
+            nasRepository.updateScanTime(source.id)
+            onProgress(
+                ScanProgress(
+                    false, source.id, songs.size, songs.size, "",
+                    "在线曲库返回不完整，已增量更新并保留原有歌曲"
+                )
+            )
+            return@withContext songs.size
+        }
         // 与飞牛分支一致：事务内整源替换，列表只刷新一次
         nasRepository.replaceNasSongs(source.id, songs)
         nasRepository.updateScanTime(source.id)

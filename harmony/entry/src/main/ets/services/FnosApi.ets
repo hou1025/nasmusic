@@ -1,9 +1,9 @@
 // 飞牛音乐（fnOS）私有网关客户端骨架。地址和 authx 签名逻辑参考 Android 端 data/FnosApi.kt。
 // 已实现：地址解析、签名、探测、登录、曲目分页、封面字节、流长度探测。
 // TODO 边界：带签名的音频流无法直接交给 AVPlayer（需 authx/Cookie 头），真机播放需要本地 HTTP 代理或自定义数据源。
-import { http } from '@ohos.net.http';
+import http from '@ohos.net.http';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { util } from '@ohos.util';
+import util from '@ohos.util';
 import { BusinessError } from '@kit.BasicServicesKit';
 
 const API_PREFIX: string = '/music/api/v1';
@@ -559,7 +559,7 @@ export class FnosApi {
       return await fetch(token);
     } catch (error) {
       if (!(error instanceof FnosAuthException)) {
-        throw error;
+        throw (error instanceof Error ? error : new Error('飞牛请求失败'));
       }
       FnosSession.remove(this.sourceId);
       return await fetch(await this.login());

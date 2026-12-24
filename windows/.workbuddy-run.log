@@ -1,0 +1,91 @@
+xargs: environment is too large for exec
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.9/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :checkKotlinGradlePluginConfigurationErrors
+> Task :generateComposeResClass UP-TO-DATE
+> Task :convertXmlValueResourcesForMain NO-SOURCE
+> Task :copyNonXmlValueResourcesForMain NO-SOURCE
+> Task :prepareComposeResourcesTaskForMain NO-SOURCE
+> Task :generateResourceAccessorsForMain NO-SOURCE
+> Task :compileKotlin UP-TO-DATE
+> Task :compileJava NO-SOURCE
+> Task :processResources NO-SOURCE
+> Task :classes UP-TO-DATE
+> Task :jar
+> Task :prepareAppResources NO-SOURCE
+> Task :run FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':run'.
+> Could not resolve all files for configuration ':runtimeClasspath'.
+   > Could not resolve org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.23.
+     Required by:
+         project : > org.jetbrains.kotlin:kotlin-stdlib:1.9.24
+      > No cached version of org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.23 available for offline mode.
+      > No cached version of org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.23 available for offline mode.
+   > Could not resolve org.jetbrains.skiko:skiko-awt-runtime-windows-x64:0.8.4.
+     Required by:
+         project : > org.jetbrains.compose.desktop:desktop-jvm-windows-x64:1.6.11
+      > No cached version of org.jetbrains.skiko:skiko-awt-runtime-windows-x64:0.8.4 available for offline mode.
+      > No cached version of org.jetbrains.skiko:skiko-awt-runtime-windows-x64:0.8.4 available for offline mode.
+   > Could not resolve org.jetbrains.compose.annotation-internal:annotation:1.6.11.
+     Required by:
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.animation:animation-core:1.6.11 > org.jetbrains.compose.animation:animation-core-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.foundation:foundation:1.6.11 > org.jetbrains.compose.foundation:foundation-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.foundation:foundation-layout:1.6.11 > org.jetbrains.compose.foundation:foundation-layout-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.ui:ui-graphics:1.6.11 > org.jetbrains.compose.ui:ui-graphics-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.ui:ui-text:1.6.11 > org.jetbrains.compose.ui:ui-text-desktop:1.6.11
+         project : > org.jetbrains.compose.material:material-icons-extended:1.6.11 > org.jetbrains.compose.material:material-icons-extended-desktop:1.6.11 > org.jetbrains.compose.ui:ui:1.6.11 > org.jetbrains.compose.ui:ui-desktop:1.6.11
+         project : > org.jetbrains.compose.desktop:desktop-jvm-windows-x64:1.6.11 > org.jetbrains.compose.desktop:desktop:1.6.11 > org.jetbrains.compose.desktop:desktop-jvm:1.6.11 > org.jetbrains.compose.material:material:1.6.11 > org.jetbrains.compose.material:material-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.animation:animation-core:1.6.11 > org.jetbrains.compose.animation:animation-core-desktop:1.6.11 > org.jetbrains.compose.ui:ui-unit:1.6.11 > org.jetbrains.compose.ui:ui-unit-desktop:1.6.11
+      > No cached version of org.jetbrains.compose.annotation-internal:annotation:1.6.11 available for offline mode.
+      > No cached version of org.jetbrains.compose.annotation-internal:annotation:1.6.11 available for offline mode.
+   > Could not resolve org.jetbrains.compose.collection-internal:collection:1.6.11.
+     Required by:
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.animation:animation-core:1.6.11 > org.jetbrains.compose.animation:animation-core-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.foundation:foundation:1.6.11 > org.jetbrains.compose.foundation:foundation-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.runtime:runtime:1.6.11 > org.jetbrains.compose.runtime:runtime-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.ui:ui-graphics:1.6.11 > org.jetbrains.compose.ui:ui-graphics-desktop:1.6.11
+         project : > org.jetbrains.compose.material:material-icons-extended:1.6.11 > org.jetbrains.compose.material:material-icons-extended-desktop:1.6.11 > org.jetbrains.compose.ui:ui:1.6.11 > org.jetbrains.compose.ui:ui-desktop:1.6.11
+      > No cached version of org.jetbrains.compose.collection-internal:collection:1.6.11 available for offline mode.
+      > No cached version of org.jetbrains.compose.collection-internal:collection:1.6.11 available for offline mode.
+   > Could not resolve org.jetbrains.kotlinx:atomicfu:0.23.2.
+     Required by:
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.animation:animation-core:1.6.11 > org.jetbrains.compose.animation:animation-core-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.foundation:foundation:1.6.11 > org.jetbrains.compose.foundation:foundation-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.runtime:runtime:1.6.11 > org.jetbrains.compose.runtime:runtime-desktop:1.6.11
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11 > org.jetbrains.compose.ui:ui-text:1.6.11 > org.jetbrains.compose.ui:ui-text-desktop:1.6.11
+         project : > org.jetbrains.compose.material:material-icons-extended:1.6.11 > org.jetbrains.compose.material:material-icons-extended-desktop:1.6.11 > org.jetbrains.compose.ui:ui:1.6.11 > org.jetbrains.compose.ui:ui-desktop:1.6.11
+         project : > org.jetbrains.compose.desktop:desktop-jvm-windows-x64:1.6.11 > org.jetbrains.compose.desktop:desktop:1.6.11 > org.jetbrains.compose.desktop:desktop-jvm:1.6.11 > org.jetbrains.compose.material:material:1.6.11 > org.jetbrains.compose.material:material-desktop:1.6.11
+      > No cached version of org.jetbrains.kotlinx:atomicfu:0.23.2 available for offline mode.
+      > No cached version of org.jetbrains.kotlinx:atomicfu:0.23.2 available for offline mode.
+   > Could not resolve org.jetbrains.kotlinx:kotlinx-datetime:0.6.0.
+     Required by:
+         project : > org.jetbrains.compose.material3:material3:1.6.11 > org.jetbrains.compose.material3:material3-desktop:1.6.11
+      > No cached version of org.jetbrains.kotlinx:kotlinx-datetime:0.6.0 available for offline mode.
+      > No cached version of org.jetbrains.kotlinx:kotlinx-datetime:0.6.0 available for offline mode.
+   > Could not resolve org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.8.0.
+     Required by:
+         project : > org.jetbrains.compose.material:material-icons-extended:1.6.11 > org.jetbrains.compose.material:material-icons-extended-desktop:1.6.11 > org.jetbrains.compose.ui:ui:1.6.11 > org.jetbrains.compose.ui:ui-desktop:1.6.11
+      > No cached version of org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.8.0 available for offline mode.
+      > No cached version of org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.8.0 available for offline mode.
+   > Could not resolve org.jetbrains.androidx.lifecycle:lifecycle-viewmodel:2.8.0.
+     Required by:
+         project : > org.jetbrains.compose.material:material-icons-extended:1.6.11 > org.jetbrains.compose.material:material-icons-extended-desktop:1.6.11 > org.jetbrains.compose.ui:ui:1.6.11 > org.jetbrains.compose.ui:ui-desktop:1.6.11
+      > No cached version of org.jetbrains.androidx.lifecycle:lifecycle-viewmodel:2.8.0 available for offline mode.
+      > No cached version of org.jetbrains.androidx.lifecycle:lifecycle-viewmodel:2.8.0 available for offline mode.
+> There are 2 more failures with identical causes.
+
+* Try:
+> Run with --stacktrace option to get the stack trace.
+> Run with --info or --debug option to get more log output.
+> Run with --scan to get full insights.
+> Get more help at https://help.gradle.org.
+
+BUILD FAILED in 5s
+5 actionable tasks: 3 executed, 2 up-to-date

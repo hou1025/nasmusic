@@ -9,6 +9,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/**
+ * 播放模式：顺序 / 列表循环 / 单曲循环 / 随机。
+ *
+ * 与 Android 端「播放模式轮换键」语义对齐：四种模式互斥，点一次按序轮换。
+ * 单曲循环只影响「播完自动进入下一首」，用户主动点下一首/上一首仍然切歌。
+ */
+enum class PlayMode { SEQUENTIAL, LOOP_ALL, LOOP_ONE, SHUFFLE }
+
 /** 播放器对外暴露的状态，Compose 用 collectAsState 订阅。 */
 data class PlaybackState(
     val currentSong: Song? = null,
@@ -20,7 +28,9 @@ data class PlaybackState(
     /** 当前播放队列（含正在播放的这首），供「最近播放」等界面展示。 */
     val queue: List<Song> = emptyList(),
     /** 当前曲目在 [queue] 中的下标，-1 表示没有队列。 */
-    val queueIndex: Int = -1
+    val queueIndex: Int = -1,
+    /** 当前播放模式，随播放记忆一起恢复。 */
+    val playMode: PlayMode = PlayMode.SEQUENTIAL
 )
 
 /**
@@ -39,10 +49,36 @@ class PlayerController : AutoCloseable {
     private var player: MediaPlayer? = null
     private var queue: List<Song> = emptyList()
     private var index: Int = -1
+    private var playMode: PlayMode = PlayMode.SEQUENTIAL
 
     init {
         // 初始化 JavaFX 工具包；若已被初始化会抛异常，忽略即可。
         runCatching { Platform.startup { } }
+    }
+
+    /** 播放模式轮换：顺序 → 列表循环 → 单曲循环 → 随机 → 顺序。 */
+    fun cyclePlayMode() = setPlayMode(
+        when (playMode) {
+            PlayMode.SEQUENTIAL -> PlayMode.LOOP_ALL
+            PlayMode.LOOP_ALL -> PlayMode.LOOP_ONE
+            PlayMode.LOOP_ONE -> PlayMode.SHUFFLE
+            PlayMode.SHUFFLE -> PlayMode.SEQUENTIAL
+        }
+    )
+
+    /** 恢复播放记忆时一次性设定模式，不参与轮换。 */
+    fun setPlayMode(mode: PlayMode) {
+        playMode = mode
+        _state.value = _state.value.copy(playMode = mode)
+    }
+
+    /** 随机模式下取一个与当前不同的下标；队列只有一首时保持原位。 */
+    private fun randomIndex(): Int {
+        if (queue.size <= 1) return index.coerceAtLeast(0)
+        var next = (queue.indices).random()
+        var guard = 0
+        while (next == index && guard++ < 8) next = queue.indices.random()
+        return next
     }
 
     /** 设置播放队列并从指定位置开始。 */
@@ -83,10 +119,23 @@ class PlayerController : AutoCloseable {
 
     private fun step(delta: Int) {
         if (queue.isEmpty()) return
+        // 随机模式：用户主动切歌也按随机跳，取一个与当前不同的曲目。
+        if (playMode == PlayMode.SHUFFLE) {
+            index = randomIndex()
+            start(queue[index])
+            return
+        }
         val target = index + delta
         if (target !in queue.indices) {
-            // 到队尾/队首时停住，不循环（与 Android 端默认行为一致）。
-            pause()
+            // 列表循环：队尾回绕到首曲、队首回绕到尾曲。
+            // 单曲循环：手动切歌仍按用户的意图切（单曲循环只影响「播完自动进下一首」）。
+            // 顺序播放：到队尾/队首时停住（与 Android 端默认行为一致）。
+            if (playMode == PlayMode.LOOP_ALL) {
+                index = if (target < 0) queue.lastIndex else 0
+                start(queue[index])
+            } else {
+                pause()
+            }
             return
         }
         index = target
@@ -161,11 +210,29 @@ class PlayerController : AutoCloseable {
                     }
                 }
                 newPlayer.setOnEndOfMedia {
-                    if (index < queue.lastIndex) {
-                        index++
-                        start(queue[index])
-                    } else {
-                        _state.value = _state.value.copy(isPlaying = false)
+                    when (playMode) {
+                        PlayMode.LOOP_ONE -> {
+                            // 单曲循环：从头重播当前曲目，不切换队列指针。
+                            newPlayer.seek(Duration.ZERO)
+                            newPlayer.play()
+                        }
+                        PlayMode.SHUFFLE -> {
+                            index = randomIndex()
+                            start(queue[index])
+                        }
+                        PlayMode.LOOP_ALL -> {
+                            // 列表循环：队尾回绕到首曲。
+                            index = if (index < queue.lastIndex) index + 1 else 0
+                            start(queue[index])
+                        }
+                        PlayMode.SEQUENTIAL -> {
+                            if (index < queue.lastIndex) {
+                                index++
+                                start(queue[index])
+                            } else {
+                                _state.value = _state.value.copy(isPlaying = false)
+                            }
+                        }
                     }
                 }
                 newPlayer.setOnError {
@@ -181,7 +248,8 @@ class PlayerController : AutoCloseable {
                     isPlaying = false,
                     volume = _state.value.volume,
                     queue = queue,
-                    queueIndex = index
+                    queueIndex = index,
+                    playMode = playMode
                 )
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
@@ -198,7 +266,7 @@ class PlayerController : AutoCloseable {
             player?.stop()
             player?.dispose()
             player = null
-            _state.value = PlaybackState(volume = _state.value.volume)
+            _state.value = PlaybackState(volume = _state.value.volume, playMode = playMode)
         }
     }
 

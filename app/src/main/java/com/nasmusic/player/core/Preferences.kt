@@ -38,11 +38,18 @@ data class SettingsState(
     val excludedFolders: Set<String> = emptySet(),
     /** 排除规则匹配方式：CONTAINS（包含，默认）/ EXACT（精确路径，避免误伤同名专辑）。 */
     val excludedMatchMode: String = "CONTAINS",
-    /** AUTO / LRCLIB / NETEASE */
-    val lyricsSource: String = "AUTO",
+    /** SERVICE（搜索下载源）/ AUTO / LRCLIB / NETEASE */
+    val lyricsSource: String = "SERVICE",
     val autoDownloadLyrics: Boolean = true,
     /** 播放页是否根据专辑封面主色微调渐变；默认关闭，保持用户选中的主题色固定不变。 */
     val artworkTint: Boolean = false,
+    /**
+     * 竖屏播放页色源：ARTWORK=跟随封面（默认，每首歌个性色）/ THEME=跟随主题色
+     * （TEAL 主题下选 THEME 即 100% 还原参考图青绿）。独立于 artworkTint，避免破坏旧设置语义。
+     */
+    val playerColorSource: String = "ARTWORK",
+    /** 竖屏水波纹光影开关（低透明 Canvas 光斑），默认开启；性能敏感场景可关。 */
+    val waterRipple: Boolean = true,
     /** 本地无封面时自动从网络匹配并缓存专辑封面。 */
     val autoDownloadCover: Boolean = true,
     /** 搜索结果 / 网络音源下载到公共「音乐」目录下的子文件夹（相对路径，默认 NasMusic）。 */
@@ -93,6 +100,8 @@ class SettingsStore(private val context: Context) {
         val LYRICS_SOURCE = stringPreferencesKey("lyrics_source")
         val AUTO_LYRICS = booleanPreferencesKey("auto_download_lyrics")
         val ARTWORK_TINT = booleanPreferencesKey("artwork_tint")
+        val PLAYER_COLOR_SOURCE = stringPreferencesKey("player_color_source")
+        val WATER_RIPPLE = booleanPreferencesKey("water_ripple")
         val AUTO_COVER = booleanPreferencesKey("auto_download_cover")
         val DOWNLOAD_FOLDER = stringPreferencesKey("download_folder")
         val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
@@ -114,6 +123,8 @@ class SettingsStore(private val context: Context) {
         val EFFECT_ENHANCED_V348 = booleanPreferencesKey("effect_enhanced_v348")
         /** v2.3.49 一次性升级标记：关闭封面取色，主题色固定在用户选中的配色。 */
         val FIXED_THEME_V349 = booleanPreferencesKey("fixed_theme_v349")
+        /** v2.3.87 一次性升级标记：歌词源收敛到「搜索下载源」，老 AUTO 值迁移。 */
+        val LYRIC_SOURCE_SEARCH_V387 = booleanPreferencesKey("lyric_source_search_v387")
     }
 
     init {
@@ -131,6 +142,14 @@ class SettingsStore(private val context: Context) {
                     if (p[Keys.FIXED_THEME_V349] != true) {
                         p[Keys.ARTWORK_TINT] = false
                         p[Keys.FIXED_THEME_V349] = true
+                    }
+                    // 歌词源收敛到「搜索下载源」：老版本保存的 AUTO（自动/服务优先）界面上
+                    // 显示为另一个选项，用户以为下载歌词没走搜索下载音乐源。一次性迁移到
+                    // SERVICE；显式选过 LRCLIB / 网易云的用户保持原样。
+                    if (p[Keys.LYRIC_SOURCE_SEARCH_V387] != true) {
+                        val old = p[Keys.LYRICS_SOURCE]
+                        p[Keys.LYRICS_SOURCE] = SearchSourceLyricAddress.normalizeSourceKey(old)
+                        p[Keys.LYRIC_SOURCE_SEARCH_V387] = true
                     }
                 }
             }
@@ -152,9 +171,11 @@ class SettingsStore(private val context: Context) {
             minDurationSec = p[Keys.MIN_DURATION_SEC] ?: 20,
             excludedFolders = p[Keys.EXCLUDED_FOLDERS] ?: emptySet(),
             excludedMatchMode = p[Keys.EXCLUDED_MATCH_MODE] ?: "CONTAINS",
-            lyricsSource = p[Keys.LYRICS_SOURCE] ?: "AUTO",
+            lyricsSource = SearchSourceLyricAddress.normalizeSourceKey(p[Keys.LYRICS_SOURCE]),
             autoDownloadLyrics = p[Keys.AUTO_LYRICS] ?: true,
             artworkTint = p[Keys.ARTWORK_TINT] ?: false,
+            playerColorSource = p[Keys.PLAYER_COLOR_SOURCE] ?: "ARTWORK",
+            waterRipple = p[Keys.WATER_RIPPLE] ?: true,
             autoDownloadCover = p[Keys.AUTO_COVER] ?: true,
             downloadFolder = DownloadFolder.sanitize(p[Keys.DOWNLOAD_FOLDER] ?: DownloadFolder.DEFAULT),
             downloadTreeUri = p[Keys.DOWNLOAD_TREE_URI].orEmpty(),
@@ -208,6 +229,10 @@ class SettingsStore(private val context: Context) {
     suspend fun setLyricsSource(value: String) = context.dataStore.edit { it[Keys.LYRICS_SOURCE] = value }
     suspend fun setAutoDownloadLyrics(value: Boolean) = context.dataStore.edit { it[Keys.AUTO_LYRICS] = value }
     suspend fun setArtworkTint(value: Boolean) = context.dataStore.edit { it[Keys.ARTWORK_TINT] = value }
+    suspend fun setPlayerColorSource(value: String) = context.dataStore.edit {
+        it[Keys.PLAYER_COLOR_SOURCE] = if (value == "THEME") "THEME" else "ARTWORK"
+    }
+    suspend fun setWaterRipple(value: Boolean) = context.dataStore.edit { it[Keys.WATER_RIPPLE] = value }
     suspend fun setAutoDownloadCover(value: Boolean) = context.dataStore.edit { it[Keys.AUTO_COVER] = value }
 
     /** 下载文件夹统一清洗后保存：空值 / 非法字符 / 目录穿越都回落到 NasMusic。 */

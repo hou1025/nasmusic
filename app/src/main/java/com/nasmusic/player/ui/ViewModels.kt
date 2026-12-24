@@ -190,6 +190,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 服务地址变更后触发一次重搜（音源 key 未变，需要显式信号）。 */
     private val _webSearchNonce = MutableStateFlow(0)
 
+    /**
+     * 重复搜索去重缓存：同一「关键词 + 音源组合」在 30s 内直接复用上次完整结果，
+     * 不再往服务端打新的 SSE 连接。服务端每源 watchdog 35s，重复搜索若不复用会让
+     * 多次四路并发叠在一起，这就是「第一次快、再搜一次明显变慢」的根因。
+     * 缓存只保存已完整结束（done）的结果，且带 token 的曲目在过期后自动失效重新解析。
+     */
+    private data class WebSearchCacheEntry(val bundle: OnlineSearchBundle, val at: Long)
+    private val webSearchCache = java.util.concurrent.ConcurrentHashMap<String, WebSearchCacheEntry>()
+    private fun webSearchCacheKey(query: String, sources: List<String>) =
+        "${container.musicDlServiceApi.baseUrl}|${query}|${sources.sorted().joinToString(",")}"
+
     /** 服务端 /api/sources 原样返回的音源平台，对应 Web 端音源 chips。 */
     private val _musicDlSources = MutableStateFlow<List<ServiceSource>>(emptyList())
     val musicDlSources: StateFlow<List<ServiceSource>> = _musicDlSources.asStateFlow()
@@ -335,6 +346,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _webSearching.value = true
                 // 累积器：任一音源完成就立即把当前已到位的结果发出去，快源先上屏
                 val collected = LinkedHashMap<String, com.nasmusic.player.core.OnlineSourceOutcome>()
+                val cacheKey = webSearchCacheKey(query, sources)
+                val cached = webSearchCache[cacheKey]?.takeIf {
+                    System.currentTimeMillis() - it.at < 30_000L
+                }
+                if (cached != null) {
+                    // 完全相同的关键词+音源在短时间内重复搜：直接重放上次完整结果，
+                    // 零网络往返，速度与第一字搜索一致（甚至更快）。
+                    _webSearching.value = false
+                    trySend(cached.bundle)
+                    awaitClose { }
+                    return@callbackFlow
+                }
                 trySend(OnlineSearchBundle(query, emptyList()))
                 try {
                     val bundle = container.webMusicApi.searchAll(query, sources, limit = 20) { outcome ->
@@ -353,13 +376,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         arrangeOnlineResults(bundle.outcomes.flatMap { it.tracks }, query)
                             .filter { it.source != WebSourceKey.MUSICDL }
                     )
+                    // 只缓存有结果且完整结束的批次；空结果不缓存，方便服务恢复后立刻能搜到。
+                    if (bundle.outcomes.any { it.tracks.isNotEmpty() }) {
+                        webSearchCache[cacheKey] = WebSearchCacheEntry(bundle, System.currentTimeMillis())
+                        if (webSearchCache.size > 12) {
+                            webSearchCache.entries.minByOrNull { it.value.at }?.let { webSearchCache.remove(it.key) }
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // 新关键词/音源切换触发 flatMapLatest 取消：这里必须让旧 SSE 立刻断开，
+                    // 否则旧请求继续占着服务端四路并发，下一次搜索就会明显变慢。
+                    container.musicDlServiceApi.cancelSearch()
+                    targetCache.cancelWarm()
+                    throw e
                 } catch (e: Throwable) {
                     // 单源异常本应被 searchAll 内部吞掉；这里兜底整批失败，保住 Flow 存活
+                    container.musicDlServiceApi.cancelSearch()
                     trySend(OnlineSearchBundle(query, collected.values.toList()))
                 } finally {
                     _webSearching.value = false
                 }
-                awaitClose { }
+                awaitClose {
+                    container.musicDlServiceApi.cancelSearch()
+                    targetCache.cancelWarm()
+                }
             }
         }
         .catch { emit(OnlineSearchBundle(keyword = "")) }
@@ -480,11 +520,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrDefault(emptyList())
     }
 
-    /** 搜索时记录关键词：去重、置顶、上限 20 条。 */
+    /** 搜索时记录关键词：去重、置顶、上限 20 条；顺带清理打字中间态污染的历史前缀项。 */
     fun rememberSearch(value: String) {
         val q = value.trim()
         if (q.isBlank()) return
-        val next = (listOf(q) + _searchHistory.value.filterNot { it.equals(q, true) }).distinct().take(20)
+        // 清理：写入完整词 q 时，移除所有「是 q 的真前缀」的旧项（如 Love 到来时移除 Lo/Lov/L），
+        // 使升级前已污染的历史在用户下次搜完整词时自动修正。
+        val next = (listOf(q) + _searchHistory.value.filterNot {
+            it.equals(q, true) || (it.length < q.length && q.startsWith(it, true))
+        }).distinct().take(20)
         _searchHistory.value = next
         searchPrefs.edit().putString("history", org.json.JSONArray(next).toString()).apply()
     }
@@ -550,6 +594,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (state.downloadTreeUri.isNotBlank()) {
                 runCatching { container.musicRepository.scanFolder(Uri.parse(state.downloadTreeUri)) }
             }
+            // 去重：下载文件可能同时被 SAF(doc:) 与 MediaStore(local:) 各登记一条，
+            // 合并成一首，避免曲库里出现「下载后两首同名歌」。
+            runCatching { container.musicRepository.mergeDuplicateLocalFiles() }
             kickoffMetadataPrefetch()
         }
     }
@@ -588,7 +635,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         sourceToken = container.serviceLyricRegistry.tokenFor(song)
                             .ifBlank { container.musicDlServiceApi.tokenOf(song.uri) }
                     )
-                    _message.emit("已下载到本地音乐：${song.title}")
+                    val saved = container.settings.snapshot()
+                    val location = DownloadFolder.effectivePath(saved.downloadFolder, saved.downloadTreeUri)
+                    _message.emit("已下载到 $location：${song.title}")
                 },
                 onFailure = { e ->
                     if (e !is CancellationException)
@@ -680,6 +729,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val aa = norm(a.artistText)
         val ba = norm(b.artistText)
         return aa.isNotBlank() && ba.isNotBlank() && (aa.contains(ba) || ba.contains(aa))
+    }
+
+    /**
+     * V-01 彻底重试：当前在线曲直链失效（token 进程内注册表旧链接过期）时，
+     * 单纯 prepare 同一 URL 无效。这里按当前歌名重新搜索四个音源，
+     * 取排序后第一条重新解析新直链并播放；本地歌曲不适用（返回 false）。
+     */
+    fun replayCurrentBySearch(): Boolean {
+        val song = player.state.value.currentSong ?: return false
+        if (!song.id.startsWith("web:")) return false
+        val keyword = song.title.substringBefore(" - ").trim().ifBlank { return false }
+        viewModelScope.launch {
+            try {
+                val sources = _webSourceKeys.value.ifEmpty { listOf(WebSourceKey.MUSICDL.key) }
+                val bundle = container.webMusicApi.searchAll(keyword, sources, limit = 10) { }
+                val first = arrangeOnlineResults(bundle.outcomes.flatMap { it.tracks }, keyword).firstOrNull()
+                if (first != null) playOnlineTrack(first)
+            } catch (_: Throwable) {
+                // 重试失败保持静默（用户要求不弹失败提示），已有 error 状态与提示行负责交代。
+            }
+        }
+        return true
     }
 
     /**
@@ -834,7 +905,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             emit("正在扫描本地音乐…")
             val count = runCatching { container.musicRepository.scanLocal() }
                 .getOrElse { emit("扫描失败：${friendlyError(it)}"); return@launch }
-            emit("扫描完成，共 $count 首本地歌曲")
+            // 历史版本遗留的重复（doc:/local: 指向同一文件）一并合并
+            val merged = runCatching { container.musicRepository.mergeDuplicateLocalFiles() }
+                .getOrDefault(0)
+            emit("扫描完成，共 ${count - merged} 首本地歌曲")
             kickoffMetadataPrefetch()
         }
     }
@@ -1118,12 +1192,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setLyricsSource(value: String) = viewModelScope.launch { container.settings.setLyricsSource(value) }
     fun setAutoDownloadLyrics(value: Boolean) = viewModelScope.launch { container.settings.setAutoDownloadLyrics(value) }
     fun setArtworkTint(value: Boolean) = viewModelScope.launch { container.settings.setArtworkTint(value) }
+    /** 竖屏播放页色源：ARTWORK=跟随封面 / THEME=跟随主题色。 */
+    fun setPlayerColorSource(value: String) = viewModelScope.launch { container.settings.setPlayerColorSource(value) }
+    /** 竖屏水波纹光影开关。 */
+    fun setWaterRipple(value: Boolean) = viewModelScope.launch { container.settings.setWaterRipple(value) }
     fun setAutoDownloadCover(value: Boolean) = viewModelScope.launch { container.settings.setAutoDownloadCover(value) }
     /** 搜索 / 网络音源下载文件夹：清洗与回落由 SettingsStore 统一处理。 */
     /** 保存下载目录：treeUri 为系统文件夹选择器选中的目录（空串 = 回到公共「音乐」相对路径）。 */
     fun setDownloadFolder(value: String, treeUri: String? = null) = viewModelScope.launch {
         container.settings.setDownloadFolder(value)
         treeUri?.let { container.settings.setDownloadTreeUri(it) }
+        // 保存后明确反馈实际生效的位置，避免「改了不知道下到哪儿」
+        val saved = container.settings.snapshot()
+        emit("下载位置已更新为：${DownloadFolder.effectivePath(saved.downloadFolder, saved.downloadTreeUri)}")
     }
 
     // ---------- 音效（蝰蛇 / 车载）----------
@@ -1588,6 +1669,8 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun seekTo(ms: Long) = container.playbackController.seekTo(ms)
     fun cycleRepeat() = container.playbackController.cycleRepeatMode()
     fun cyclePlayMode() = container.playbackController.cyclePlayMode()
+    /** 竖屏模式键专用：四态轮换（顺序→单曲→列表→随机），横屏仍用三态 cyclePlayMode。 */
+    fun cyclePlayModeWithShuffle() = container.playbackController.cyclePlayModeWithShuffle()
     fun toggleShuffle() = container.playbackController.toggleShuffle()
     /** 播放模式菜单直接点选某一项：一次设定循环模式与随机，避免语义冲突。 */
     fun setPlayMode(repeatMode: Int, shuffle: Boolean) =
@@ -1724,16 +1807,18 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (!lyricsInFlight.add(song.id)) return false
         _lyricsBusy.value = true
         try {
-            // 优先用「搜索歌曲的下载源」：同一条服务端注册表 token 的 /api/lyric/<token>，
-            // 与播放 /api/stream、下载、封面 /api/cover 完全同源。曲库曲目（含下载后的
-            // 本地文件）通过 ServiceLyricRegistry 回查 token，地址按当前服务 baseUrl
-            // 实时拼装，服务地址自动探测变化后自动更新，不再请求旧主机。
-            val token = withContext(Dispatchers.IO) {
+            // 歌词源选项真正生效：选「搜索下载源 / 自动」时才走服务四音源同一 token 的
+            // /api/lyric/<token>；显式选 LRCLIB / 网易云时直接走指定第三方源。
+            // 服务端四个音源（咪咕 / 网易云 / 酷我 / QQ）的每条结果都有独立 token，
+            // 因此歌词覆盖与搜索结果里的四路音源完全一致。
+            val preferred = LyricsSource.fromKey(settingsState.value.lyricsSource)
+            val useServiceSource = preferred == LyricsSource.SERVICE
+            val token = if (useServiceSource) withContext(Dispatchers.IO) {
                 container.serviceLyricRegistry.tokenFor(song)
                     .ifBlank { container.musicDlServiceApi.tokenOf(song.uri) }
                     .ifBlank { container.musicDlServiceApi.tokenOf(song.artworkUri.orEmpty()) }
-            }
-            val serviceLyric = runCatching {
+            } else ""
+            val serviceLyric = if (token.isBlank()) "" else runCatching {
                 withContext(Dispatchers.IO) { container.musicDlServiceApi.lyricForToken(token) }
             }.getOrDefault("")
             if (serviceLyric.isNotBlank()) {
@@ -1752,31 +1837,35 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     if (!silent) _message.emit("歌词下载失败：${friendlyError(it)}")
                     return false
                 }
-            val best = container.lyricsFetcher.bestMatch(
+            // 按匹配分从高到低逐个尝试，取第一个真正能拿到歌词的候选。
+            // 修复：匹配分最高的网易云候选常无歌词（翻唱/伴奏/Jay 版），旧逻辑只取 best 一个就误判失败。
+            val resolved = container.lyricsFetcher.fetchBestAvailable(
                 list, song.title, song.artist, (song.durationMs / 1000L).toInt()
             )
-            if (best == null) {
-                if (!silent) _message.emit("没有足够匹配的歌词，请手动选择")
+            if (resolved == null) {
+                if (!silent) _message.emit("没有找到可用歌词，可手动选择其它结果或换歌词源")
                 return false
             }
-            // 网易云歌词已在搜索阶段预取，这里通常零网络请求
-            val ready = runCatching {
-                container.lyricsFetcher.prefetch(listOf(best)).firstOrNull() ?: best
-            }.getOrDefault(best)
-            return applyCandidate(song, ready, silent)
+            return applyCandidate(song, resolved.first, silent, readyText = resolved.second)
         } finally {
             _lyricsBusy.value = false
             lyricsInFlight.remove(song.id)
         }
     }
 
-    /** @return 是否成功保存歌词。 */
-    private suspend fun applyCandidate(song: Song, candidate: LyricCandidate, silent: Boolean): Boolean {
-        val text = runCatching { container.lyricsFetcher.fetch(candidate) }
-            .getOrElse {
-                if (!silent) _message.emit("歌词获取失败：${friendlyError(it)}")
-                return false
-            }
+    /** @return 是否成功保存歌词。readyText 为 fetchBestAvailable 已取回的歌词，避免重复网络请求。 */
+    private suspend fun applyCandidate(
+        song: Song,
+        candidate: LyricCandidate,
+        silent: Boolean,
+        readyText: String? = null
+    ): Boolean {
+        val text = if (!readyText.isNullOrBlank()) readyText else runCatching {
+            container.lyricsFetcher.fetch(candidate)
+        }.getOrElse {
+            if (!silent) _message.emit("歌词获取失败：${friendlyError(it)}")
+            return false
+        }
         if (text.isNullOrBlank()) {
             if (!silent) _message.emit("该结果没有可用歌词")
             return false

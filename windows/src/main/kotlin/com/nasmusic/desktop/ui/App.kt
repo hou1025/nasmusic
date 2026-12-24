@@ -32,6 +32,7 @@ import com.nasmusic.desktop.data.PlaybackMemory
 import com.nasmusic.desktop.data.PlaybackSnapshot
 import com.nasmusic.desktop.model.NasSource
 import com.nasmusic.desktop.model.Song
+import com.nasmusic.desktop.playback.PlayMode
 import com.nasmusic.desktop.playback.PlayerController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -82,6 +83,8 @@ fun App() {
         val byId = songs.associateBy { it.id }
         val queue = snapshot.songIds.mapNotNull { byId[it] }
         if (queue.isNotEmpty()) {
+            // 播放模式随记忆恢复：老快照缺字段时 valueOf 失败，回落顺序播放。
+            player.setPlayMode(runCatching { PlayMode.valueOf(snapshot.playMode) }.getOrDefault(PlayMode.SEQUENTIAL))
             player.restore(queue, snapshot.index, snapshot.positionMs, snapshot.volume)
         }
     }
@@ -97,7 +100,8 @@ fun App() {
                         songIds = p.queue.map { it.id },
                         index = p.queueIndex.coerceAtLeast(0),
                         positionMs = p.positionMs.toLong(),
-                        volume = p.volume
+                        volume = p.volume,
+                        playMode = p.playMode.name
                     )
                 )
             }
@@ -112,7 +116,8 @@ fun App() {
                         songIds = p.queue.map { it.id },
                         index = p.queueIndex.coerceAtLeast(0),
                         positionMs = p.positionMs.toLong(),
-                        volume = p.volume
+                        volume = p.volume,
+                        playMode = p.playMode.name
                     )
                 )
             }
@@ -187,6 +192,7 @@ fun App() {
                     onPrev = { player.prev() },
                     onSeek = { player.seek(it) },
                     onVolume = { player.setVolume(it.toDouble()) },
+                    onCyclePlayMode = { player.cyclePlayMode() },
                     modifier = Modifier.width(paneWidth).fillMaxHeight(),
                     scale = scale
                 )

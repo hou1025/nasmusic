@@ -1,9 +1,11 @@
 // Subsonic 兼容在线音源客户端：ping / search3 / stream / coverArt。
 // 协议与 Android 内核组一致：GET /rest/{view}.view，参数 u/p/v/c/f=json。
 // 错误码映射为中文提示，便于 UI 直接展示。
-import { http } from '@ohos.net.http';
+import http from '@ohos.net.http';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Song, SourceType } from '../model/Song';
+import { normalizeBaseUrl, isValidHost } from '../core/UrlNormalizer';
+import { messageFor, ErrorCodes } from './ErrorMapper';
 
 interface SubsonicError {
   code: number;
@@ -57,7 +59,19 @@ export class OnlineMusicApi {
     clientName: string = 'NasMusic',
     apiVersion: string = '1.16.1'
   ) {
-    this.baseUrl = baseUrl.trim().endsWith('/') ? baseUrl.trim().slice(0, -1) : baseUrl.trim();
+    // CC-02 / BUG-20261221-102：与 FnosApi.resolveFnosEndpoint 同口径——
+    // 用户显式填写的 http/https 原样保留（绝不强制升级），仅未填协议时缺省补 https。
+    let normalized: string = '';
+    try {
+      normalized = normalizeBaseUrl(baseUrl);
+    } catch (error) {
+      // BUG-20261221-108：ftp://x 等非法协议统一走 ErrorMapper 中文文案（E-NET-006）。
+      throw new Error(messageFor(ErrorCodes.NET_BAD_HOST));
+    }
+    if (normalized.length > 0 && !isValidHost(normalized)) {
+      throw new Error(messageFor(ErrorCodes.NET_BAD_HOST));
+    }
+    this.baseUrl = normalized;
     this.username = username;
     this.password = password;
     this.clientName = clientName;
@@ -158,7 +172,12 @@ export class OnlineMusicApi {
         sizeBytes: item.size ?? 0,
         lastModified: 0,
         mimeType: item.contentType ?? '',
-        isFavorite: false
+        // Subsonic search3 不返回音质字段，与 Android 端保持一致填 0。
+        sampleRate: 0,
+        bitrate: 0,
+        channels: 0,
+        isFavorite: false,
+        addedAt: Date.now()
       });
     }
     return songs;

@@ -39,11 +39,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -257,10 +262,8 @@ fun DiscoverScreen(
                         Column(Modifier.fillMaxSize()) {
                             AppSearchBar(
                                 query = query,
-                                onQueryChange = {
-                                    vm.setQuery(it)
-                                    if (it.isNotBlank()) vm.rememberSearch(it)
-                                },
+                                onQueryChange = { vm.setQuery(it) },
+                                onSearch = { if (it.isNotBlank()) vm.rememberSearch(it) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(
@@ -271,11 +274,7 @@ fun DiscoverScreen(
                                     )
                             )
                             Box(Modifier.weight(1f).fillMaxWidth()) {
-                                if (query.isBlank()) {
-                                    EmptyState("输入歌名、歌手或专辑搜索")
-                                } else {
-                                    SearchResultsPanel(vm, playerVm, onPicked = backToTabs)
-                                }
+                                SearchResultsPanel(vm, playerVm, onPicked = backToTabs)
                             }
                         }
                     }
@@ -436,6 +435,9 @@ fun DiscoverScreen(
             Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                // 横屏系统导航栏在屏幕左右两侧：补水平安全区，避免顶栏搜索图标/「设置」按钮落进导航栏被遮挡；
+                // 竖屏水平 inset 为 0，不受影响。
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
                 .padding(horizontal = 14.dp * uiScale, vertical = 12.dp * uiScale),
             horizontalArrangement = Arrangement.spacedBy(14.dp * uiScale)

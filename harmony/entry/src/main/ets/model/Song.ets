@@ -1,5 +1,7 @@
 // 统一歌曲模型与音源枚举，字段与 Android 端 core/Models.kt 对齐。
 // Android 的 nullable 字段（artworkUri/lyricsUri）在此用空串表示“无”，避免跨端 null 语义差异。
+// 变更：SRC-01 补 addedAt（对齐 SongEntity.addedAt）；isNas 语义修正为仅 SMB/WEBDAV/FNOS。
+// 依据：差异表 SRC-01 + 团长裁决变更单 CC-01 第 1 条。待 DevEco 编译验证。
 
 /** 与 Android SourceType 一致；ONLINE 为 Android 内核组正在接入的 Subsonic 兼容在线音源。 */
 export enum SourceType {
@@ -26,7 +28,13 @@ export interface Song {
   sizeBytes: number;
   lastModified: number;
   mimeType: string;
+  /** 音质字段，与 Android core/Models.kt 对齐；未知时为 0。 */
+  sampleRate: number;
+  bitrate: number;
+  channels: number;
   isFavorite: boolean;
+  /** 加入曲库时间戳（毫秒），对齐 SongEntity.addedAt；0 表示未知。 */
+  addedAt: number;
 }
 
 /** 构造占位歌曲，供播放条在未选歌时渲染。 */
@@ -35,12 +43,20 @@ export function emptySong(): Song {
     id: '', title: '未选择歌曲', uri: '', sourceType: SourceType.LOCAL,
     artist: '', album: '', durationMs: 0, sourceId: '', folder: '',
     artworkUri: '', lyricsUri: '', sizeBytes: 0, lastModified: 0,
-    mimeType: '', isFavorite: false
+    mimeType: '', sampleRate: 0, bitrate: 0, channels: 0, isFavorite: false,
+    addedAt: 0
   };
 }
 
+/**
+ * 是否 NAS 音源：仅 SMB/WEBDAV/FNOS 需要缓存与私有 URI 重写。
+ * ONLINE（在线直链）与 LOCAL 都不是 NAS —— 与 Android Song.isNas 逐项一致。
+ * SRC-01 修正：原实现误把 ONLINE 归入 NAS，已按差异表与 CC-01 更正。
+ */
 export function isNas(song: Song): boolean {
-  return song.sourceType !== SourceType.LOCAL;
+  return song.sourceType === SourceType.SMB ||
+    song.sourceType === SourceType.WEBDAV ||
+    song.sourceType === SourceType.FNOS;
 }
 
 /** 与 Android Song.sourceLabel 一致，用于列表副标题与锁屏信息。 */
@@ -61,10 +77,14 @@ export function sourceLabel(type: SourceType): string {
   }
 }
 
-/** 展示用歌手：非本地音源附加来源标识，与 Android toMediaItem() 的策略保持一致。 */
+/**
+ * 展示用歌手：非本地音源附加来源标识，与 Android toMediaItem() 的策略保持一致。
+ * 注意：此处按“非 LOCAL”判定（含 ONLINE），不能用 isNas()——后者仅含 SMB/WEBDAV/FNOS，
+ * 用于缓存/URI 重写语义，与锁屏副标题口径不同。
+ */
 export function displayArtist(song: Song): string {
   const base: string = song.artist.length > 0 ? song.artist : '未知歌手';
-  return isNas(song) ? `${base} · ${sourceLabel(song.sourceType)}` : base;
+  return song.sourceType !== SourceType.LOCAL ? `${base} · ${sourceLabel(song.sourceType)}` : base;
 }
 
 /**
@@ -81,4 +101,16 @@ export function toPlaybackUri(song: Song, onlineBaseUrl: string = ''): string {
     return `${base}${path}`;
   }
   return song.uri;
+}
+
+/** 显式字段拷贝：ArkTS 不支持对象展开（arkts-no-spread），用本函数替代 {...song}。 */
+export function cloneSong(s: Song): Song {
+  return {
+    id: s.id, title: s.title, uri: s.uri, sourceType: s.sourceType,
+    artist: s.artist, album: s.album, durationMs: s.durationMs,
+    sourceId: s.sourceId, folder: s.folder, artworkUri: s.artworkUri,
+    lyricsUri: s.lyricsUri, sizeBytes: s.sizeBytes, lastModified: s.lastModified,
+    mimeType: s.mimeType, sampleRate: s.sampleRate, bitrate: s.bitrate,
+    channels: s.channels, isFavorite: s.isFavorite, addedAt: s.addedAt
+  };
 }

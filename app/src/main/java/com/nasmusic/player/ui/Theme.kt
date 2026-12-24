@@ -231,6 +231,14 @@ private val SEEDS = listOf(
         Color(0xFF4A6076), Color(0xFFAFC6DE),
         Color(0xFF6B5B8A), Color(0xFFCFC0E8),
         Color(0xFFF8F8FA), Color(0xFF101116)
+    ),
+    Seed(
+        // 水纹青绿：主色青绿 + 暖橙点缀（互补），适配竖屏「水纹彩胶」参考图。
+        "TEAL", "水纹青绿", "青绿配暖橙 · 水纹彩胶",
+        Color(0xFF0E7C86), Color(0xFF6FE3E0),
+        Color(0xFF12A5A8), Color(0xFF86E8E4),
+        Color(0xFFC9822F), Color(0xFFFFC08A),
+        Color(0xFFEAF6F6), Color(0xFF082B33)
     )
 )
 

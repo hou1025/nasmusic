@@ -299,6 +299,58 @@ class MusicRepository(
         ids.size
     }
 
+    /**
+     * 合并「同一物理文件」产生的重复曲库记录。
+     *
+     * 下载到 SAF 目录的文件会被登记成 doc:<saf uri>，系统 MediaStore 又可能把同一个文件
+     * 索引成 local:<mediaId>，于是列表里出现两首同名歌（一条有封面、一条没有）。
+     * 按「标题 + 文件夹」（size 都有效时还须相等）判定同源，保留信息最全的一条，
+     * 并把另一条的封面/歌词/收藏位合过来，再删除重复 id。仅作用于本地曲目。
+     *
+     * @return 合并掉的记录数
+     */
+    suspend fun mergeDuplicateLocalFiles(): Int = withContext(Dispatchers.IO) {
+        val locals = dao.allEntities().filter { it.sourceType == SourceType.LOCAL.name }
+        val groups = LinkedHashMap<String, MutableList<SongEntity>>()
+        for (e in locals) {
+            val key = com.nasmusic.player.core.LocalSongIdentity.key(e.title, e.folder)
+            val bucket = groups.getOrPut(key) { ArrayList() }
+            // 组内再按 size 过滤：两边 size 都有效且不等时视为不同文件，另立一组。
+            val conflicting = bucket.firstOrNull { other ->
+                e.sizeBytes > 0 && other.sizeBytes > 0 && e.sizeBytes != other.sizeBytes
+            }
+            if (conflicting == null) bucket += e
+        }
+        var removed = 0
+        for (bucket in groups.values) {
+            if (bucket.size < 2) continue
+            // 选信息最全的一条作为保留项
+            val keeper = bucket.maxWithOrNull(
+                compareBy<SongEntity> { it.artworkUri.isNullOrBlank().not() }
+                    .thenBy { it.durationMs > 0 }
+                    .thenBy { it.isFavorite }
+                    .thenBy { it.lyricsUri.isNullOrBlank().not() }
+            ) ?: continue
+            var merged = keeper
+            val toDelete = ArrayList<String>()
+            for (other in bucket) {
+                if (other.id == keeper.id) continue
+                merged = merged.copy(
+                    artworkUri = merged.artworkUri ?: other.artworkUri,
+                    lyricsUri = merged.lyricsUri ?: other.lyricsUri,
+                    durationMs = if (merged.durationMs > 0) merged.durationMs else other.durationMs,
+                    sizeBytes = if (merged.sizeBytes > 0) merged.sizeBytes else other.sizeBytes,
+                    isFavorite = merged.isFavorite || other.isFavorite
+                )
+                toDelete += other.id
+            }
+            dao.upsert(listOf(merged))
+            toDelete.chunked(500).forEach { dao.deleteByIds(it) }
+            removed += toDelete.size
+        }
+        removed
+    }
+
     /** 通过 MediaStore 全量刷新本地索引；不直接遍历 /storage/emulated/0。 */
     suspend fun scanLocal(): Int = withContext(Dispatchers.IO) {
         val filter = settings.snapshot().libraryFilter()
@@ -386,9 +438,12 @@ class MusicRepository(
             }
             if (changed.isNotEmpty()) dao.upsert(changed)
             // 仅清理由 MediaStore 建立、但设备上已删除的记录；不影响手动添加的文件夹曲目。
-            // 追加最近下载条目，避免系统尚未标记 IS_MUSIC 的窗口期把新歌清掉。
-            (found.map { it.id } + protectedIds()).distinct().chunked(500)
-                .forEach { dao.deleteStaleLocalMedia(it) }
+            // 注意：deleteStaleLocalMedia 的 SQL 是 id NOT IN(:ids)，传进去的是「要保留的集合」。
+            // 必须先把保留集算完整、再按 id IN 删除过期项，绝不能把保留集分批——
+            // 分批会让每一批都把其它批的曲目当成 NOT IN 而删掉（>500 首时曲库被清空）。
+            val keep = (found.map { it.id } + protectedIds()).toHashSet()
+            val stale = existing.keys.filter { it !in keep && it.startsWith("content://media/external/audio/media/") }
+            stale.chunked(500).forEach { dao.deleteByIds(it) }
         }
         purgeFiltered()
         found.size
@@ -438,8 +493,13 @@ class MusicRepository(
             dao.upsert(found)
             // 按文件夹限定清理范围：只删除当前文件夹内已失效的条目，
             // 否则添加第二个文件夹会把第一个文件夹导入的歌曲一起删掉。
-            (found.map { it.id } + protectedIds()).distinct().chunked(500)
-                .forEach { dao.deleteStaleFolderIn(folderName, it) }
+            // 同 scanLocal：先算完整保留集再按 id IN 分批删除，切勿分批传 NOT IN。
+            val keep = (found.map { it.id } + protectedIds()).toHashSet()
+            val existingInFolder = dao.allEntities().filter {
+                it.sourceType == SourceType.LOCAL.name && it.folder == folderName
+            }
+            val stale = existingInFolder.map { it.id }.filter { it !in keep && it.startsWith("doc:") }
+            stale.chunked(500).forEach { dao.deleteByIds(it) }
         }
         purgeFiltered()
         found.size

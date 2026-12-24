@@ -6,8 +6,10 @@
     "type": "entry",
     "description": "$string:module_desc",
     "mainElement": "EntryAbility",
+    // 本 SDK(5.0.0.71) 的 device-define 仅含 default / tablet / liteWearable，
+    // 使用 phone 会导致 SyscapTransform 交集为空并告警，故按 DevEco 建议改用 default。
     "deviceTypes": [
-      "phone",
+      "default",
       "tablet"
     ],
     "deliveryWithInstall": true,
@@ -29,6 +31,18 @@
       },
       {
         "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
+      },
+      {
+        // DC-12 / SEC-03 删除授权等效：仅在用户确认"删源"且 uri 属媒体库/授权目录时申请，
+        // 被拒走"去设置"引导，不反复弹系统权限框（权限最小化声明 + 控制申请时机）。
+        "name": "ohos.permission.WRITE_IMAGEVIDEO",
+        "reason": "$string:write_imagevideo_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
       }
     ],
     "abilities": [
@@ -37,6 +51,10 @@
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:entry_ability_desc",
         "label": "$string:app_name",
+        // 自绘矢量风格图标（纯代码生成，无三方素材）；startWindowIcon 与 icon 同源。
+        "icon": "$media:icon",
+        "startWindowIcon": "$media:icon",
+        "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "skills": [
           {

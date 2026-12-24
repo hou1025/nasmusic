@@ -1,5 +1,6 @@
 package com.nasmusic.player.core
 
+import android.net.Uri
 import android.os.Environment
 import java.io.File
 
@@ -33,6 +34,36 @@ object DownloadFolder {
 
     /** 供设置页展示的完整相对路径文本。 */
     fun displayPath(folder: String): String = relativePath(folder)
+
+    /**
+     * SAF 目录树 Uri 的可读路径，例如
+     * content://com.android.externalstorage.documents/tree/primary%3AMusic
+     * → 「内部存储/Music」。用于在设置页明确告诉用户选中的是哪个文件夹。
+     */
+    fun readableTreePath(treeUri: String): String {
+        val decoded = runCatching { Uri.decode(treeUri) }.getOrDefault(treeUri)
+        val docId = decoded.substringAfter("/tree/", "").substringBefore('/')
+        if (docId.isBlank()) return "已选文件夹"
+        val parts = docId.split(':', limit = 2)
+        val volume = parts.getOrElse(0) { "" }
+        val path = parts.getOrElse(1) { "" }.trim('/')
+        val label = when {
+            volume.equals("primary", true) -> "内部存储"
+            volume.equals("home", true) -> "主目录"
+            volume.isBlank() -> "已选文件夹"
+            else -> "存储 $volume"
+        }
+        return if (path.isBlank()) label else "$label/$path"
+    }
+
+    /** 当前真正生效的下载位置（可读全路径），与 DownloadSink.open 的写入口径一致。 */
+    fun effectivePath(folder: String, treeUri: String): String {
+        if (treeUri.isBlank()) return "内部存储/${relativePath(folder)}"
+        val base = readableTreePath(treeUri)
+        val sub = sanitize(folder)
+        // openSaf 把默认 NasMusic 视为「直接存到所选文件夹」，不额外套一层子目录
+        return if (sub == DEFAULT) base else "$base/$sub"
+    }
 
     /** Android 9 及以下用 DATA 列落盘时的目录。 */
     @Suppress("DEPRECATION")

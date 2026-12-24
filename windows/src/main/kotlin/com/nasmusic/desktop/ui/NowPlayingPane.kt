@@ -29,6 +29,9 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeUp
@@ -63,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nasmusic.desktop.data.Lyrics
 import com.nasmusic.desktop.model.Song
+import com.nasmusic.desktop.playback.PlayMode
 import com.nasmusic.desktop.playback.PlaybackState
 import kotlin.math.cos
 import kotlin.math.sin
@@ -82,10 +86,17 @@ fun NowPlayingPane(
     onPrev: () -> Unit,
     onSeek: (Long) -> Unit,
     onVolume: (Float) -> Unit,
+    onCyclePlayMode: () -> Unit,
     modifier: Modifier = Modifier,
     scale: Float = 1f
 ) {
     val song = playback.currentSong
+    val modeLabel = when (playback.playMode) {
+        PlayMode.SEQUENTIAL -> "顺序"
+        PlayMode.LOOP_ALL -> "列表循环"
+        PlayMode.LOOP_ONE -> "单曲循环"
+        PlayMode.SHUFFLE -> "随机"
+    }
     val duration = (playback.durationMs.takeIf { it > 0 } ?: song?.durationMs?.toDouble() ?: 0.0)
         .coerceAtLeast(1.0)
     val position = playback.positionMs.coerceIn(0.0, duration)
@@ -158,10 +169,18 @@ fun NowPlayingPane(
                 )
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp * scale),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(formatTime(playback.positionMs.toLong()), fontSize = 10.5.sp * scale,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // 模式文字居中：点播控行的模式键轮换，非顺序模式用主色高亮
+                    Text(
+                        modeLabel,
+                        fontSize = 10.5.sp * scale,
+                        color = if (playback.playMode == PlayMode.SEQUENTIAL)
+                            MaterialTheme.colorScheme.onSurfaceVariant else DiscoverRed
+                    )
                     Text(
                         formatTime((playback.durationMs.takeIf { it > 0 }
                             ?: song?.durationMs?.toDouble() ?: 0.0).toLong()),
@@ -229,6 +248,33 @@ fun NowPlayingPane(
                         tint = DiscoverInk.copy(alpha = 0.85f),
                         modifier = Modifier.size(26.dp * scale)
                     )
+                }
+                // 播放模式轮换键：顺序 → 列表循环 → 单曲循环 → 随机
+                CircleControl(
+                    onClick = onCyclePlayMode,
+                    size = 44.dp,
+                    enabled = song != null,
+                    scale = scale
+                ) {
+                    when (playback.playMode) {
+                        PlayMode.SEQUENTIAL -> Icon(
+                            Icons.Default.Repeat, contentDescription = "播放模式：顺序（点按切换）",
+                            tint = DiscoverInk.copy(alpha = 0.55f),
+                            modifier = Modifier.size(22.dp * scale)
+                        )
+                        PlayMode.LOOP_ALL -> Icon(
+                            Icons.Default.Repeat, contentDescription = "播放模式：列表循环（点按切换）",
+                            tint = DiscoverRed, modifier = Modifier.size(22.dp * scale)
+                        )
+                        PlayMode.LOOP_ONE -> Icon(
+                            Icons.Default.RepeatOne, contentDescription = "播放模式：单曲循环（点按切换）",
+                            tint = DiscoverRed, modifier = Modifier.size(22.dp * scale)
+                        )
+                        PlayMode.SHUFFLE -> Icon(
+                            Icons.Default.Shuffle, contentDescription = "播放模式：随机（点按切换）",
+                            tint = DiscoverRed, modifier = Modifier.size(22.dp * scale)
+                        )
+                    }
                 }
             }
 

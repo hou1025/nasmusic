@@ -1,14 +1,10 @@
-// 工程级 Hvigor 构建脚本。当前仅保留插件挂载点，未注入自定义构建逻辑。
-import { hvigor, HvigorNode, HvigorPlugin } from '@ohos/hvigor';
-
-const nasMusicHarmonyPlugin: HvigorPlugin = {
-  pluginId: 'nasMusicHarmonyPlugin',
-  apply(_node: HvigorNode): void {
-    // 预留：后续可在此注入版本号、渠道号等构建期常量。
-  }
-};
+// 工程级 Hvigor 构建脚本（Stage 模型 / hvigor 5.7.0）。
+// 必须使用 hvigor-ohos-plugin 内置的 appTasks 作为 system plugin，
+// 否则 hvigor 会报 "Invalid exports, no system plugins were found in hvigorfile"。
+// 自定义插件挂载点保留在 plugins 数组，目前未注入构建期逻辑。
+import { appTasks } from '@ohos/hvigor-ohos-plugin';
 
 export default {
-  system: hvigor,
-  plugins: [nasMusicHarmonyPlugin]
+  system: appTasks,
+  plugins: []
 };

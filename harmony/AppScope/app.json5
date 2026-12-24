@@ -1,0 +1,12 @@
+// 应用级配置（Stage 模型 / HarmonyOS NEXT API 12）。
+// bundleName 依据 CC-01 团长裁决，versionCode/versionName 对齐安卓最终版 v2.3.97(134)。
+{
+  "app": {
+    "bundleName": "com.nasmusic.harmony",
+    "vendor": "nasmusic",
+    "versionCode": 134,
+    "versionName": "2.3.97",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

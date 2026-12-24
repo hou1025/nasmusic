@@ -12,11 +12,15 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,9 +36,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -43,7 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +70,7 @@ import com.nasmusic.player.core.Song
 import com.nasmusic.player.core.WEB_MUSIC_SOURCES
 import com.nasmusic.player.core.arrangeOnlineResults
 import com.nasmusic.player.core.formatDuration
+import com.nasmusic.player.core.formatSize
 import com.nasmusic.player.core.qualityLabel
 
 /**
@@ -77,6 +81,7 @@ import com.nasmusic.player.core.qualityLabel
  * 点击任一结果只开始播放，不关闭/切换界面，留在搜索页便于连续试听。
  * onPicked 保留但不再在点击结果时触发（返回/关闭由各入口自己的返回按钮负责）。
  */
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SearchResultsPanel(
     vm: MainViewModel,
@@ -100,42 +105,48 @@ fun SearchResultsPanel(
     var menuSongId by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
-        // 搜索历史：输入为空时常驻展示，点击直接复用关键词，可单条删除或一键清空
+        // 搜索历史：输入为空时常驻展示，点击直接复用关键词，长按删单条、右上角垃圾桶一键清空。
+        // 胶囊标签云样式（横竖屏统一）：标题加粗左对齐 + 浅灰圆角胶囊自动换行，文字不换行超长省略。
         if (query.isBlank() && history.isNotEmpty()) {
+            // 标题行：历史搜索（加粗）左对齐 + 右上角垃圾桶一键清空
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    Icons.Default.History,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
                 Text(
-                    "搜索历史",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(start = 6.dp)
+                    "历史搜索",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
-                TextButton(onClick = { vm.clearSearchHistory() }, modifier = Modifier.padding(start = 8.dp)) {
-                    Text("清空历史")
+                IconButton(onClick = { vm.clearSearchHistory() }) {
+                    Icon(Icons.Default.Delete, contentDescription = "清空历史")
                 }
             }
-            LazyColumn(Modifier.weight(1f)) {
-                items(history, key = { it }) { item ->
+            // 胶囊标签云：横向排列、自动换行；点按复用关键词，长按删除单条（不显示 X，贴合参考图）
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                history.forEach { item ->
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { vm.setQuery(item); vm.rememberSearch(item) }
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                            .combinedClickable(
+                                onClick = { vm.setQuery(item); vm.rememberSearch(item) },
+                                onLongClick = { vm.removeSearchHistory(item) }
+                            )
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(item, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { vm.removeSearchHistory(item) }) {
-                            Icon(Icons.Default.Close, contentDescription = "删除该历史", modifier = Modifier.size(18.dp))
-                        }
+                        Text(
+                            item,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -153,6 +164,8 @@ fun SearchResultsPanel(
                         playing = state.currentSong?.id == song.id,
                         onClick = {
                             // 点击后留在搜索界面，便于连续试听；不切回播放页/音乐面板
+                            // 用户不按键盘搜索键直接点结果时，也记录完整关键词到历史
+                            if (query.isNotBlank()) vm.rememberSearch(query)
                             playerVm.playSongs(results, results.indexOf(song))
                         },
                         onLongClick = { menuSongId = song.id },
@@ -243,6 +256,8 @@ fun SearchResultsPanel(
                     starting = startingTrackId == track.songId,
                     onClick = {
                         // 点击后留在搜索界面，便于连续试听；不切回播放页/音乐面板
+                        // 用户不按键盘搜索键直接点结果时，也记录完整关键词到历史
+                        if (query.isNotBlank()) vm.rememberSearch(query)
                         vm.playOnlineTrack(track)
                     },
                     onDownload = { vm.downloadOnlineTrack(track) }
@@ -329,7 +344,7 @@ private fun OnlineTrackRow(
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .clickable(onClick = onClick, interactionSource = interaction, indication = null)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -338,18 +353,34 @@ private fun OnlineTrackRow(
                     model = track.coverUrl,
                     contentDescription = "专辑封面",
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
                 )
             } else {
+                // 更精致的封面占位：渐变底 + 居中的柔和音符，比纯色方块更有质感
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.secondaryContainer)
-                )
+                    Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.secondaryContainer,
+                                    MaterialTheme.colorScheme.primaryContainer
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
             // 准备播放中：封面盖半透明层 + 旋转指示器，明确"正在开始播放"。
             if (starting) {
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(10.dp))
+                    Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
                         .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -364,16 +395,34 @@ private fun OnlineTrackRow(
                 PlayingBars(modifier = Modifier.size(26.dp))
             }
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                track.title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (playing || starting) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    track.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (playing || starting) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                // 无损/FLAC 强化标识：不受限且命中无损档时用主色徽标，一眼可辨。
+                if (!track.restricted && track.lossless) {
+                    Spacer(Modifier.width(5.dp))
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ) {
+                        Text(
+                            "FLAC",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 listOfNotNull(
                     track.artistText,
@@ -381,8 +430,10 @@ private fun OnlineTrackRow(
                     track.album.takeIf { it.isNotBlank() },
                     track.source.shortName,
                     // 付费受限曲目没有公开音质，不再显示误导性的「无损」标签。
-                    if (track.restricted) null else qualityLabel(track.maxQuality)
-                ).filter { it.isNotBlank() }.joinToString(" · "),
+                    if (track.restricted) null else qualityLabel(track.maxQuality),
+                    // 文件大小：仅当音源给出有效值时展示，避免无意义的 0 B。
+                    track.extra.sizeBytes.takeIf { it > 0 }?.let { formatSize(it) }
+                ).filter { it.isNotBlank() }.joinToString("·"),
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

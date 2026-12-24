@@ -10,6 +10,7 @@ import com.nasmusic.player.core.extFromMime
 import com.nasmusic.player.core.normalizeExt
 import com.nasmusic.player.core.normalizeQuality
 import com.nasmusic.player.core.qualityRank
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -60,6 +61,8 @@ class OnlineMusicSearchApi(
         if (query.isBlank() || sourceKeys.isEmpty()) return@coroutineScope OnlineSearchBundle(query)
 
         val keys = sourceKeys.mapNotNull { WebSourceKey.from(it) }.distinct()
+        // 阻塞式 SSE 的断连由调用方 ViewModel 的 callbackFlow awaitClose / 取消分支负责
+        // （见 webSearchResults），这里不再重复挂钩，避免重复取消正在进行的下一次搜索。
         val deferred = keys.map { key ->
             async(Dispatchers.IO) {
                 // 直接引用本机音源服务的 SSE 流式结果，不进入自研音源解析链路。
@@ -76,6 +79,9 @@ class OnlineMusicSearchApi(
                         val tracks = searchSource(key, query, limit.coerceIn(1, 30))
                             .map { it.copy(uid = "${key.key}:${it.sourceId}") }
                             .distinctBy { it.uid }
+                            // 过滤无播放链接的结果：既没有 http 直链、也没有可解析参数
+                            // 的条目点了必然失败，搜索阶段就剔除，别占用首屏。
+                            .filter { hasPlayableRoute(it) }
                             // 剔除 cloudsearch 之类的联想噪声：搜「发如雪」却返回「夜曲」「年轮」。
                             .filter { isRelevant(it, query) }
                             .let { rerank(it, query) }
@@ -87,6 +93,10 @@ class OnlineMusicSearchApi(
                             elapsedMs = System.currentTimeMillis() - sourceStarted
                         )
                     }
+                } catch (e: CancellationException) {
+                    // 新关键词/离开页面会取消上一次搜索：取消不是失败，也不能再回调旧结果，
+                    // 否则陈旧结果会覆盖新搜索的首屏，表现为「再搜一次变慢/结果错乱」。
+                    throw e
                 } catch (e: Throwable) {
                     OnlineSourceOutcome(
                         source = key,
@@ -107,6 +117,24 @@ class OnlineMusicSearchApi(
         e.message.isNullOrBlank() -> e.javaClass.simpleName
         e.message!!.length > 80 -> e.message!!.take(80)
         else -> e.message!!
+    }
+
+    /**
+     * 该结果是否有播放途径：现成 http 直链，或点击后可解析的参数（songId/hash/files…）。
+     * 两者都没有就是「无用链接」，搜索阶段剔除。
+     */
+    private fun hasPlayableRoute(track: OnlineTrack): Boolean {
+        val e = track.extra
+        // 顶层 sourceId 本身就是解析参数：网易云/酷我/QQ 都把歌曲 id 放在这里，
+        // 只有 QQ 额外复制到了 extra.albumMid。若只看 extra 会把这些音源的结果全部误杀
+        // （服务未连接时表现为「搜不到任何在线歌曲」）。
+        val hasParams = com.nasmusic.player.core.PlayableTrackFilter.sourceIdIsResolvable(track.sourceId) ||
+            com.nasmusic.player.core.PlayableTrackFilter.hasResolutionParams(
+                songId = e.songId, songType = e.songType, hash = e.hash,
+                sqHash = e.sqHash, hqHash = e.hqHash, albumMid = e.albumMid,
+                fileCount = e.files.size
+            )
+        return com.nasmusic.player.core.PlayableTrackFilter.isPlayable(e.directUrl, hasParams)
     }
 
     private suspend fun searchSource(key: WebSourceKey, query: String, limit: Int): List<OnlineTrack> =
@@ -148,9 +176,12 @@ class OnlineMusicSearchApi(
                 )
             }
             serviceApi.search(query, ids) { item ->
-                var added = false
+            var added = false
                 val snapshot = synchronized(tracks) {
-                    if (tracks.size < limit) {
+                    val uid = "musicdl:${item.token}"
+                    // 服务端可能把同一 token 推两次（多页 bucket 重叠），必须按 uid 去重，
+                    // 否则 LazyColumn 的 key = "web:$uid" 会因重复 key 直接崩溃。
+                    if (tracks.none { it.uid == uid } && tracks.size < limit) {
                         tracks.add(item.toOnlineTrack())
                         added = true
                     }

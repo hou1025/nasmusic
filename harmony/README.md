@@ -90,7 +90,7 @@ harmony/
 - **SMB / WebDAV 扫描**：仅有配置模型与入口，未实现文件枚举，设置页探测会明确提示“骨架待实现”。
 - **飞牛签名流播放**：`/track/stream` 需要 `authx` 与 Cookie 头，`streamUrl()` 返回的裸 URL **不能直接交给 AVPlayer**。需实现本地 HTTP 代理或自定义数据源；`streamHeaders()` 已提供所需请求头。
 - **Subsonic 在线搜索结果未接入列表**：`search3()` 返回 `Song[]`，但 Index 页目前只展示本地扫描结果，需补充按音源筛选与切换。
-- **凭据密钥管理**：当前 `AesCredentialCipher` 每次启动生成新密钥，旧密文不可解密。真机发布前必须迁移到 `@ohos.security.huks` 持久化密钥别名。
+- **凭据密钥管理（已修复 P0-1）**：`services/MusicLibrary.ets` 已由 `AesCredentialCipher`（每次启动随机生成密钥）迁移为 `HuksCredentialCipher`，使用 `@kit.UniversalKeystoreKit` 的 HUKS 持久化密钥别名（AES-256/CBC/PKCS7），密钥不出 TEE、跨重启可解。密文格式保持 `base64(iv):base64(ciphertext)`。**注意**：修复前旧版本生成的密文因密钥已丢失无法解开，用户需删除对应音源后重新录入密码；HUKS 会话行为仍需 DevEco 编译与真机确认。
 - **后台播放与通知**：`AUDIO` 持续任务 + WantAgent 骨架已写，需在真机验证保活策略；Android 式前台通知的鸿蒙等效方案是 `AVSession` 锁屏/媒体控制中心，尚未实现。
 - **应用图标 / 启动窗资源**：未内置 `resources/base/media` 二进制图标，DevEco 中补齐后可在 `module.json5` 的 ability 上增加 `icon` / `startWindowIcon`。
 - **应用 bundleName**：`PlaybackService.startBackgroundTask()` 中 WantAgent 的 `bundleName` 为占位值 `com.nasmusic.harmony`，需替换为实际应用的 bundleName。

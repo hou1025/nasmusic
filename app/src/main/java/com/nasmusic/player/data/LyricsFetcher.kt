@@ -2,6 +2,7 @@ package com.nasmusic.player.data
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.nasmusic.player.core.extensionOf
 import com.nasmusic.player.core.isAudioFile
 import com.nasmusic.player.core.suspendCatching
@@ -28,12 +29,18 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 enum class LyricsSource(val key: String, val label: String) {
-    AUTO("AUTO", "自动（双源）"),
+    /** 搜索下载源：服务端四个音源（咪咕/网易云/酷我/QQ）同一 token 的 /api/lyric。 */
+    SERVICE("SERVICE", "搜索下载源"),
     LRCLIB("LRCLIB", "LRCLIB"),
     NETEASE("NETEASE", "网易云音乐");
 
     companion object {
-        fun fromKey(key: String): LyricsSource = values().firstOrNull { it.key == key } ?: AUTO
+        // 老 AUTO 值一并归到搜索下载源，不再展示混淆的「自动（服务优先）」选项。
+        fun fromKey(key: String): LyricsSource = when (key) {
+            "LRCLIB" -> LRCLIB
+            "NETEASE" -> NETEASE
+            else -> SERVICE
+        }
     }
 }
 
@@ -78,6 +85,8 @@ class LyricsFetcher {
 
     private val searchCache = ConcurrentHashMap<String, CachedSearch>()
     private val lrcCache = ConcurrentHashMap<String, String>()
+    /** 已确认「无歌词」的候选 key：避免 fetchBestAvailable 对预取判定无词的候选重复请求。 */
+    private val emptyLrc = ConcurrentHashMap.newKeySet<String>()
     private val failedUntil = ConcurrentHashMap<LyricsSource, Long>()
 
     /** 手动搜索：并行取全部源，结果更全；命中缓存时瞬时返回。 */
@@ -188,14 +197,61 @@ class LyricsFetcher {
     suspend fun fetch(candidate: LyricCandidate): String? = withContext(Dispatchers.IO) {
         candidate.lrc?.takeIf { it.isNotBlank() }?.let { return@withContext it }
         lrcCache[candidate.key]?.let { return@withContext it }
+        // 已确认无词的候选直接跳过，避免重复 /api/song/lyric 往返拖长「下载中」
+        if (emptyLrc.contains(candidate.key)) return@withContext null
         if (candidate.source == LyricsSource.NETEASE && candidate.remoteId.isNotBlank()) {
             val lrc = fetchLyricById(candidate.remoteId)
             if (lrc.isNotBlank()) {
                 lrcCache[candidate.key] = lrc
+                emptyLrc.remove(candidate.key)
                 return@withContext lrc
             }
+            emptyLrc.add(candidate.key)   // 负缓存：下次直接判定无词
+            Log.d(TAG, "fetch empty lrc id=${candidate.remoteId} title=${candidate.title}")
         }
         null
+    }
+
+    /**
+     * 自动下载专用：按匹配分从高到低逐个尝试候选，返回第一个「真正能取到歌词」的候选。
+     *
+     * 修复根因：网易云搜索结果里匹配分最高的候选经常没有歌词（翻唱/伴奏/Jay 版等），
+     * 只取 bestMatch 的首个候选 → fetchLyricById 返回空 → 误判「下载失败」，
+     * 而低一名的候选明明带歌词。这里最多尝试 MAX_FETCH_TRIES 个候选，命中即停。
+     *
+     * L-1：先按 MATCH_THRESHOLD 过滤（与旧 bestMatch 一致），绝不采纳低分候选配错歌词。
+     * L-2：整体 FETCH_TIMEOUT_MS 总超时，超时返回已拿到的最佳结果，避免 UI 长时间卡「下载中」。
+     */
+    suspend fun fetchBestAvailable(
+        candidates: List<LyricCandidate>,
+        title: String,
+        artist: String,
+        durationSec: Int
+    ): Pair<LyricCandidate, String>? = withContext(Dispatchers.IO) {
+        val q = cleanTitle(title)
+        // 达标候选才参与，再按分数降序；最多试 MAX_FETCH_TRIES 个
+        val ordered = candidates
+            .filter { score(it, q, artist, durationSec) >= MATCH_THRESHOLD }
+            .sortedByDescending { score(it, q, artist, durationSec) }
+            .take(MAX_FETCH_TRIES)
+        if (ordered.isEmpty()) {
+            Log.d(TAG, "fetchBestAvailable no qualified candidate (threshold=$MATCH_THRESHOLD)")
+            return@withContext null
+        }
+        // 总超时兜底：串行 fetch 最多 FETCH_TIMEOUT_MS，超时即停返回 null（finally 会复位 busy）
+        return@withContext withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+            for (candidate in ordered) {
+                val text = suspendCatching { fetch(candidate) }.getOrNull()
+                if (!text.isNullOrBlank()) {
+                    Log.d(TAG, "fetchBestAvailable hit key=${candidate.key} title=${candidate.title} len=${text.length}")
+                    return@withTimeoutOrNull candidate to text
+                }
+                Log.d(TAG, "fetchBestAvailable miss key=${candidate.key} title=${candidate.title}")
+            }
+            null
+        }.also {
+            if (it == null) Log.d(TAG, "fetchBestAvailable exhausted/timeout candidates=${ordered.size}")
+        }
     }
 
     private fun fetchLyricById(id: String): String {
@@ -204,8 +260,11 @@ class LyricsFetcher {
             .optJSONObject("lrc")?.optString("lyric").orEmpty()
     }
 
+    /** SERVICE 自身由 ViewModel 走 /api/lyric/<token>，这里只负责它的回落链。
+     *  网易云放首位：中文曲库覆盖远高于 LRCLIB，竞速时先收到它即可提前返回。 */
     private fun sourcesFor(preferred: LyricsSource): List<LyricsSource> =
-        if (preferred == LyricsSource.AUTO) listOf(LyricsSource.LRCLIB, LyricsSource.NETEASE)
+        if (preferred == LyricsSource.SERVICE)
+            listOf(LyricsSource.NETEASE, LyricsSource.LRCLIB)
         else listOf(preferred)
 
     /** 单源查询：熔断期内直接跳过，失败登记冷却，避免每次切歌都白等超时。 */
@@ -215,20 +274,32 @@ class LyricsFetcher {
         artist: String,
         allowBreaker: Boolean
     ): List<LyricCandidate> {
-        if (allowBreaker && (failedUntil[source] ?: 0L) > System.currentTimeMillis()) return emptyList()
+        if (allowBreaker && (failedUntil[source] ?: 0L) > System.currentTimeMillis()) {
+            Log.d(TAG, "searchOne skip(breaker) source=$source q=$query artist=$artist")
+            return emptyList()
+        }
+        // LRCLIB 对中文歌几乎无覆盖（实测中文查询返回 []）：中文直接跳过，省掉一次无效往返与白等。
+        if (source == LyricsSource.LRCLIB && (hasChinese(query) || hasChinese(artist))) {
+            Log.d(TAG, "searchOne skip(LRCLIB/zh) q=$query artist=$artist")
+            return emptyList()
+        }
         return try {
             val list = if (source == LyricsSource.LRCLIB) searchLrclib(query, artist)
             else searchNetease(query, artist)
             failedUntil.remove(source)
+            Log.d(TAG, "searchOne ok source=$source q=$query artist=$artist count=${list.size}")
             list
         } catch (e: CancellationException) {
             // 取消绝不能被计入失败熔断，否则切歌取消会误伤后续搜索
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             if (allowBreaker) failedUntil[source] = System.currentTimeMillis() + BREAKER_MS
+            Log.w(TAG, "searchOne fail source=$source q=$query artist=$artist err=${e.message}")
             emptyList()
         }
     }
+
+    private fun hasChinese(value: String): Boolean = value.any { it.code in 0x4E00..0x9FFF }
 
     private fun normalize(
         found: List<LyricCandidate>,
@@ -248,8 +319,9 @@ class LyricsFetcher {
         sources.joinToString("+") { it.key } + "|" + norm(query) + "|" + norm(artist)
 
     private fun searchLrclib(query: String, artist: String): List<LyricCandidate> {
-        var url = "https://lrclib.net/api/search?track_name=${enc(query)}"
-        if (artist.isNotBlank()) url += "&artist_name=${enc(artist)}"
+        // 与 Python lyric.py:113 统一为单 q 参数（"艺人 歌名"），分离参数形式中文命中更差。
+        val keyword = if (artist.isNotBlank()) "$artist $query" else query
+        val url = "https://lrclib.net/api/search?q=${enc(keyword)}"
         val array = JSONArray(get(url))
         val result = mutableListOf<LyricCandidate>()
         for (i in 0 until minOf(array.length(), 10)) {
@@ -272,10 +344,12 @@ class LyricsFetcher {
     }
 
     private fun searchNetease(query: String, artist: String): List<LyricCandidate> {
-        val keyword = if (artist.isBlank()) query else "$query $artist"
-        val url = "https://music.163.com/api/search/get?type=1&s=${enc(keyword)}&limit=8&offset=0"
-        val root = JSONObject(get(url, "https://music.163.com"))
-        val songs = root.optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
+        // 先用纯歌名搜（网易云对「歌名+歌手」拼接命中率不稳定），歌手只用于结果打分过滤；
+        // 纯歌名无结果时再用拼接兜底一次。
+        val songs = neteaseSongs(query)
+            .takeIf { it.length() > 0 }
+            ?: if (artist.isNotBlank()) neteaseSongs("$query $artist") else null
+            ?: return emptyList()
         val result = mutableListOf<LyricCandidate>()
         for (i in 0 until songs.length()) {
             val o = songs.optJSONObject(i) ?: continue
@@ -298,17 +372,31 @@ class LyricsFetcher {
                 coverUrl = album?.optString("picUrl")?.takeIf { it.startsWith("http") }.orEmpty()
             )
         }
-        // 与搜索在同一个后台任务里顺带取首个候选的歌词：
-        // 自动下载因此只需要一轮并行网络，不再额外多一次往返。
-        val first = result.firstOrNull()
-        if (first != null) {
-            val text = runCatching { fetchLyricById(first.remoteId) }.getOrNull()
+        // 与搜索在同一个后台任务里顺带预取前几个候选的歌词：匹配分最高的常常无歌词，
+        // 只取第 1 个不够。预取前 3 个（含原唱/常见版本），自动下载时命中率显著提升。
+        var filled = 0
+        for (i in result.indices.take(NETEASE_PREFETCH)) {
+            val c = result[i]
+            if (c.remoteId.isBlank()) continue
+            val text = runCatching { fetchLyricById(c.remoteId) }.getOrNull()
             if (!text.isNullOrBlank()) {
-                result[0] = first.copy(lrc = text)
-                lrcCache[first.key] = text
+                result[i] = c.copy(lrc = text)
+                lrcCache[c.key] = text
+                emptyLrc.remove(c.key)
+                filled++
+            } else if (text != null) {
+                // 预取已确认无词：记负缓存，fetchBestAvailable 不再重复请求该候选
+                emptyLrc.add(c.key)
             }
         }
+        Log.d(TAG, "searchNetease q=$query artist=$artist hits=${result.size} prefetched=$filled")
         return result
+    }
+
+    private fun neteaseSongs(keyword: String): JSONArray {
+        val url = "https://music.163.com/api/search/get?type=1&s=${enc(keyword)}&limit=8&offset=0"
+        val root = JSONObject(get(url, "https://music.163.com"))
+        return root.optJSONObject("result")?.optJSONArray("songs") ?: JSONArray()
     }
 
     private fun get(url: String, referer: String? = null): String {
@@ -359,10 +447,14 @@ class LyricsFetcher {
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private companion object {
+        const val TAG = "LyricsFetcher"
         const val CACHE_TTL = 10 * 60 * 1000L
         const val BREAKER_MS = 3 * 60 * 1000L
         const val FAST_TIMEOUT_MS = 6_000L
         const val MATCH_THRESHOLD = 45
+        const val NETEASE_PREFETCH = 3   // 搜索阶段预取前 N 个网易云候选的歌词
+        const val MAX_FETCH_TRIES = 5    // 自动下载最多尝试 N 个候选，避免逐个请求拖太久
+        const val FETCH_TIMEOUT_MS = 10_000L // 自动下载取词阶段总超时，避免 UI 长时间卡「下载中」
     }
 }
 

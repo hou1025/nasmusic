@@ -418,6 +418,36 @@ class PlaybackController(
     }
 
     /**
+     * 竖屏播放页专用「四态轮换」：顺序(OFF) → 单曲(ONE) → 列表(ALL) → 随机(OFF,shuffle=true) → 顺序。
+     * 与 [cyclePlayMode] 的三态区别：本方法恢复随机态（用户拍板"恢复随机播放"）。
+     * 由竖屏播放页模式键调用；横屏/发现页仍走三态 cyclePlayMode，行为不变。
+     * 两个字段一起设，保证「单曲循环」不会和「随机」同时生效造成语义冲突。
+     */
+    fun cyclePlayModeWithShuffle() {
+        withController { c ->
+            when {
+                c.shuffleModeEnabled -> {
+                    // 随机态 → 顺序（退出随机）
+                    c.shuffleModeEnabled = false
+                    c.repeatMode = Player.REPEAT_MODE_OFF
+                }
+                c.repeatMode == Player.REPEAT_MODE_OFF -> {
+                    c.repeatMode = Player.REPEAT_MODE_ONE
+                }
+                c.repeatMode == Player.REPEAT_MODE_ONE -> {
+                    c.repeatMode = Player.REPEAT_MODE_ALL
+                }
+                else -> {
+                    // 列表循环 → 随机（OFF + shuffle=true）
+                    c.repeatMode = Player.REPEAT_MODE_OFF
+                    c.shuffleModeEnabled = true
+                }
+            }
+            publish()
+        }
+    }
+
+    /**
      * 一次性设定「播放模式」（顺序 / 列表循环 / 单曲循环 / 随机）。
      * 播放模式菜单里直接点选某一项时用这个，避免循环切换要点好几次；
      * 两个字段一起设，保证「单曲循环」不会和「随机」同时生效造成语义冲突。

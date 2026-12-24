@@ -15,6 +15,10 @@
     {
       "name": "read_media_reason",
       "value": "用于扫描本机音频文件并加入音乐库"
+    },
+    {
+      "name": "write_imagevideo_reason",
+      "value": "用于在您确认删除后移除本机音频源文件"
     }
   ]
 }

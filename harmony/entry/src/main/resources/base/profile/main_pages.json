@@ -1,6 +1,15 @@
 {
   "src": [
     "pages/Index",
+    "pages/PlayerPage",
+    "pages/SearchOverlay",
+    "pages/SoundEffectPage",
+    "pages/PlaylistPage",
+    "pages/DedupePage",
+    "pages/SettingsPage",
+    "pages/DownloadsPage",
+    "pages/NasSourcesPage",
+    "pages/AboutPage",
     "pages/SourceSettings"
   ]
 }

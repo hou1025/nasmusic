@@ -90,6 +90,11 @@ class SongDownloader(
                         }
                     }
                     if (written <= 0) throw IOException("没有读取到音频数据，请检查音源连接")
+                    // 长度已知时必须写满：弱网中断会留下半截文件，若照常 publish 进媒体库，
+                    // 会被当成完整歌曲长期只播前一段且永远不会重下。
+                    if (total > 0 && written < total) {
+                        throw IOException("下载不完整（$written / $total 字节），请重试")
+                    }
                     sink.publish()
                     sink.uri
                 } catch (e: Throwable) {

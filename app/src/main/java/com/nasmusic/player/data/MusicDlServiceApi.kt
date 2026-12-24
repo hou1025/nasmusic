@@ -1,6 +1,7 @@
 package com.nasmusic.player.data
 
 import android.content.Context
+import com.nasmusic.player.core.EmbeddedMusicDlService
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -82,6 +83,19 @@ class MusicDlServiceApi(private val context: Context) {
 
     @Volatile
     private var probedUrl: String? = null
+
+    /** P2-04：内嵌服务已就绪并回调过 onEmbeddedReady，后续 probe 不再用外部地址覆盖内嵌优先。 */
+    @Volatile
+    private var embeddedReadyNotified = false
+
+    /** 当前正在读取的 SSE 搜索连接。新搜索/离开页面时必须取消，否则旧请求会继续占着服务端四路并发。 */
+    @Volatile
+    private var activeSearchCall: okhttp3.Call? = null
+
+    fun cancelSearch() {
+        activeSearchCall?.cancel()
+        activeSearchCall = null
+    }
 
     /** 用户手动设置优先；否则用自动探测结果；都不可用才回落到服务自带默认地址。 */
     val baseUrl: String
@@ -171,27 +185,20 @@ class MusicDlServiceApi(private val context: Context) {
     private var sourcesAt = 0L
 
     /** 服务端已解析好的音频代理地址，直接交给播放缓存 / 下载器。 */
-    fun streamUrl(token: String): String = "$baseUrl/api/stream/$token"
+    fun streamUrl(token: String): String =
+        com.nasmusic.player.core.SearchSourceLyricAddress.streamUrl(baseUrl, token)
     fun coverUrl(token: String): String = "$baseUrl/api/cover/$token"
-    fun lyricUrl(token: String): String = "$baseUrl/api/lyric/$token"
+    /** 下载歌词地址 = 搜索下载音乐源当前生效的服务地址 + /api/lyric/<token>，与音乐同源。 */
+    fun lyricUrl(token: String): String =
+        com.nasmusic.player.core.SearchSourceLyricAddress.lyricUrl(baseUrl, token)
 
     /**
      * 从「搜索结果下载源」地址里取出 token：播放 /api/stream/<token>、下载源、
      * 封面 /api/cover/<token>、歌词 /api/lyric/<token> 共用同一个服务端注册表。
      * 也接受直接传入 token 本身，便于下载后的本地曲目按映射回查。
      */
-    fun tokenOf(source: String): String {
-        val value = source.trim()
-        if (value.isBlank()) return ""
-        for (prefix in listOf("/api/stream/", "/api/lyric/", "/api/cover/")) {
-            val idx = value.lastIndexOf(prefix)
-            if (idx >= 0) return value.substring(idx + prefix.length).substringBefore('?').substringBefore('/')
-        }
-        // 纯 token（服务端 uuid hex）不含斜杠、协议与查询串
-        return value.takeIf {
-            it.isNotBlank() && !it.contains('/') && !it.contains(':') && !it.contains('?')
-        }.orEmpty()
-    }
+    fun tokenOf(source: String): String =
+        com.nasmusic.player.core.SearchSourceLyricAddress.tokenOf(source)
 
     /**
      * 与 Web 端 `fetch('/api/lyric/<token>')` 同一份 musicdl 已解析歌词。
@@ -213,14 +220,62 @@ class MusicDlServiceApi(private val context: Context) {
     }
 
     /**
+     * P2-04：内嵌 Python 服务就绪时由 EmbeddedMusicDlService 回调（Application 单例线程，幂等）。
+     *
+     * probe() 首次搜索最多等 ready 10s，而 ready 线程轮询 60s；若 Python 冷启动 >10s，
+     * probe 已缓存外部地址，之后即使 ready=true 也不会自动切回 127.0.0.1:5000。
+     * 这里清理外部探测结果，使下次搜索重新优先内嵌服务；若用户手填了地址则绝不覆盖。
+     */
+    fun onEmbeddedReady() {
+        if (!prefs.getString(KEY_BASE_URL, null).isNullOrBlank()) return
+        embeddedReadyNotified = true
+        probedUrl = null
+        cachedSources = emptyList()
+        sourcesAt = 0L
+    }
+
+    /**
      * 自动探测可连通的服务地址。服务只监听主机回环，APP 跑在模拟器 / 真机时
      * 默认的 127.0.0.1 会指向设备自己，导致「音源服务」永远 0 结果。
      * 依次尝试主机别名，命中后缓存；不改动桌面服务的任何文件。
      */
     fun probe(): String? {
+        // 手动设置的地址最高优先：不破坏用户手填电脑地址能力。
+        val manual = prefs.getString(KEY_BASE_URL, null)
+        if (!manual.isNullOrBlank()) return null // 交给 check(baseUrl) 测手动地址
+
+        // 内嵌 Python 服务优先：首次搜索等 ready 标志最多 10s（冷启动 Python 需几秒），
+        // 一旦就绪且 /api/sources 有返回，就固定用 127.0.0.1:5000，手机不连电脑也能搜。
+        // P2-04：若 ready 线程已回调 onEmbeddedReady（Python 冷启动 >10s），不再等待，直接优先内嵌。
+        if (!embeddedReadyNotified) {
+            val embedDeadline = System.currentTimeMillis() + 10_000L
+            while (!EmbeddedMusicDlService.ready && System.currentTimeMillis() < embedDeadline) {
+                try {
+                    Thread.sleep(100L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+        if (EmbeddedMusicDlService.ready || embeddedReadyNotified) {
+            val embedded = DEFAULT_BASE_URL
+            val list = fetchSources(embedded)
+            if (list.isNotEmpty()) {
+                probedUrl = embedded
+                cachedSources = list
+                sourcesAt = System.currentTimeMillis()
+                return embedded
+            }
+        }
+
+        // 内嵌失败 → 原外部服务 fallback（主机别名）。
+        // 若探测期间 onEmbeddedReady 回调置位，说明内嵌刚就绪，不再缓存外部结果，
+        // 避免覆盖「下次搜索优先 127.0.0.1:5000」；此时 baseUrl 已回落为 DEFAULT_BASE_URL。
         for (candidate in CANDIDATE_URLS) {
+            if (embeddedReadyNotified) break
             val list = fetchSources(candidate)
             if (list.isNotEmpty()) {
+                if (embeddedReadyNotified) break
                 probedUrl = candidate
                 cachedSources = list
                 sourcesAt = System.currentTimeMillis()
@@ -269,15 +324,30 @@ class MusicDlServiceApi(private val context: Context) {
         out
     }.getOrDefault(emptyList())
 
-    /** 当前启用的服务音源：未做过选择时跟服务端一致（默认咪咕），且至少一个保持开启。 */
+    /**
+     * 当前启用的服务音源：默认把 /api/sources 返回的**全部**音源都加载进来。
+     *
+     * 桌面工程的 SUPPORTED_SOURCES 只有四个平台（咪咕 / 网易云 / 酷我 / QQ 音乐），
+     * 但只把咪咕标了 default=True；APP 这里四个全开，/api/search 才会带上四路 sources
+     * 并发返回，搜索结果和 /api/lyric/<token> 的歌词都覆盖全部音源。
+     * 用户之后可自行关闭某一路（迁移只做一次，不会把选择强行加回来）。
+     */
     fun selectedSourceIds(): List<String> {
         val available = sources()
         if (available.isEmpty()) return emptyList()
-        val ids = available.map { it.id }.toSet()
+        val ids = available.map { it.id }
+        if (!prefs.getBoolean(KEY_SERVICE_SOURCES_ALL, false)) {
+            prefs.edit()
+                .putString(KEY_SERVICE_SOURCES, ids.joinToString(","))
+                .putBoolean(KEY_SERVICE_SOURCES_ALL, true)
+                .apply()
+            return ids
+        }
+        val valid = ids.toSet()
         val saved = prefs.getString(KEY_SERVICE_SOURCES, null)
-            ?.split(',')?.map { it.trim() }?.filter { it in ids }
-        val chosen = if (saved == null) available.filter { it.default }.map { it.id } else saved
-        return chosen.ifEmpty { available.filter { it.default }.map { it.id }.ifEmpty { listOf(available.first().id) } }
+            ?.split(',')?.map { it.trim() }?.filter { it in valid }
+        val chosen = if (saved == null) ids else saved
+        return chosen.ifEmpty { listOf(ids.first()) }
     }
 
     fun setSelectedSourceIds(ids: List<String>) {
@@ -299,25 +369,35 @@ class MusicDlServiceApi(private val context: Context) {
         onTrack: (ServiceTrack) -> Unit
     ) {
         if (sourceIds.isEmpty()) return
+        // 重复搜索先掐掉上一次未结束的 SSE：服务端每源最长跑 35s，
+        // 旧连接不断开就会和新搜索叠在一起抢同一台服务的并发，表现为「再搜一次明显变慢」。
+        cancelSearch()
         val url = "$baseUrl/api/search?q=" + URLEncoder.encode(keyword, "UTF-8") +
             "&sources=" + sourceIds.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
         val request = Request.Builder().url(url).build()
-        client.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return
-            val source = resp.body?.source() ?: return
-            var event = ""
-            while (true) {
-                val line = source.readUtf8Line() ?: break
-                when {
-                    line.startsWith("event:") -> event = line.removePrefix("event:").trim()
-                    line.startsWith("data:") -> {
-                        if (event != "result") continue
-                        val data = line.removePrefix("data:").trim()
-                        runCatching { onTrack(parseTrack(JSONObject(data))) }
+        val call = client.newCall(request)
+        activeSearchCall = call
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return
+                val source = resp.body?.source() ?: return
+                var event = ""
+                // 取消后立即退出读取循环，避免旧的渐进结果继续回调到新搜索的 UI。
+                while (!call.isCanceled()) {
+                    val line = source.readUtf8Line() ?: break
+                    when {
+                        line.startsWith("event:") -> event = line.removePrefix("event:").trim()
+                        line.startsWith("data:") -> {
+                            if (event != "result") continue
+                            val data = line.removePrefix("data:").trim()
+                            runCatching { onTrack(parseTrack(JSONObject(data))) }
+                        }
+                        line.isBlank() -> event = ""
                     }
-                    line.isBlank() -> event = ""
                 }
             }
+        } finally {
+            if (activeSearchCall === call) activeSearchCall = null
         }
     }
 
@@ -339,6 +419,7 @@ class MusicDlServiceApi(private val context: Context) {
     private companion object {
         const val KEY_BASE_URL = "musicdl_base_url"
         const val KEY_SERVICE_SOURCES = "musicdl_service_sources"
+        const val KEY_SERVICE_SOURCES_ALL = "musicdl_service_sources_all_v384"
         const val SOURCES_TTL_MS = 5 * 60 * 1000L
         const val DEFAULT_BASE_URL = "http://127.0.0.1:5000"
         // 标准 Android 模拟器把 10.0.2.2 映射到主机 127.0.0.1；10.0.3.2 是 Genymotion。

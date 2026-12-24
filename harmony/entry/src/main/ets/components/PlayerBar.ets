@@ -1,4 +1,7 @@
-// 底部播放控制条：展示曲目、播放/暂停、上下曲与进度。
+// 底部播放控制条（V2）：曲目、播放/暂停、上下曲、进度与打开播放页。
+// 第三批改造：@ComponentV2 + @Param/@Event；状态由 PlaybackStore 的 @Trace 字段驱动，
+// 取消 Index.ets 原 300ms setInterval 轮询。
+// 待 DevEco 编译验证（本机无 DevEco SDK，仅静态自查）。
 import { Song, emptySong, displayArtist } from '../model/Song';
 
 export function formatTime(ms: number): string {
@@ -8,16 +11,17 @@ export function formatTime(ms: number): string {
   return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
 }
 
-@Component
+@ComponentV2
 export struct PlayerBar {
-  @Prop song: Song = emptySong();
-  @Link isPlaying: boolean;
-  @Prop positionMs: number = 0;
-  @Prop durationMs: number = 0;
-  onTogglePlay: () => void = () => {};
-  onNext: () => void = () => {};
-  onPrev: () => void = () => {};
-  onSeek: (value: number) => void = () => {};
+  @Param song: Song = emptySong();
+  @Param isPlaying: boolean = false;
+  @Param positionMs: number = 0;
+  @Param durationMs: number = 0;
+  @Event onTogglePlay: () => void = () => {};
+  @Event onNext: () => void = () => {};
+  @Event onPrev: () => void = () => {};
+  @Event onSeek: (value: number) => void = () => {};
+  @Event onOpenPlayer: () => void = () => {};
 
   build() {
     Column() {
@@ -37,6 +41,7 @@ export struct PlayerBar {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
+        .onClick(() => this.onOpenPlayer())
 
         Row({ space: 12 }) {
           Text('上一首')

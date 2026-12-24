@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
+import android.content.ContextWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,10 +22,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -43,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -204,6 +211,9 @@ fun AppRoot(
                                 .fillMaxWidth()
                                 .widthIn(max = metrics.listMaxWidth)
                                 .statusBarsPadding()
+                                // 横屏系统导航栏在屏幕左右两侧：补水平安全区，避免返回键/搜索框被遮挡；
+                                // 竖屏导航栏在底部、水平 inset 为 0，故竖屏不受影响。
+                                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -219,10 +229,8 @@ fun AppRoot(
                             }
                             AppSearchBar(
                                 query = query,
-                                onQueryChange = {
-                                    vm.setQuery(it)
-                                    if (it.isNotBlank()) vm.rememberSearch(it)
-                                },
+                                onQueryChange = { vm.setQuery(it) },
+                                onSearch = { if (it.isNotBlank()) vm.rememberSearch(it) },
                                 modifier = Modifier.weight(1f).padding(start = 4.dp)
                             )
                         }
@@ -311,12 +319,16 @@ fun AppRoot(
                             }
                         }
                         composable("player") {
+                            val context = LocalContext.current
                             PlayerScreen(
                                 vm, playerVm, nav,
                                 onBack = {
-                                    // 启动页就是播放页：此时「收起」等于打开音乐列表
+                                    // 竖屏栈空返回不再跳旧 library 页（用户不认识该页）：按标准行为退出 APP。
+                                    // 有上级页面时正常 popBackStack 返回；只有栈空（player 是启动页）才 finish。
                                     if (!nav.popBackStack()) {
-                                        nav.navigate("library") { launchSingleTop = true }
+                                        var ctx = context
+                                        while (ctx is ContextWrapper && ctx !is Activity) ctx = ctx.baseContext
+                                        (ctx as? Activity)?.finish()
                                     }
                                 },
                                 onOpenLibrary = { nav.navigate("library") { launchSingleTop = true } },

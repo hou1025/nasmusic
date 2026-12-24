@@ -52,7 +52,9 @@ private val INDEX_LETTERS: List<Char> = ('A'..'Z').toList() + '#'
 fun AlphabetIndexBar(
     availableLetters: List<Char>,
     onPick: (Char) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 竖屏位于 HorizontalPager 内时传 true：横向滑动不消费、让父 Pager 切换面板。 */
+    allowHorizontalPager: Boolean = false
 ) {
     if (availableLetters.isEmpty()) return
     val metrics = LocalCarMetrics.current
@@ -106,9 +108,22 @@ fun AlphabetIndexBar(
         Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .pointerInput(availableLetters, rowH) {
+                .pointerInput(availableLetters, rowH, allowHorizontalPager) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // 竖屏 Pager 内：先判别方向，横向滑动让给父级 HorizontalPager。
+                        if (allowHorizontalPager) {
+                            val firstMove = awaitPointerEvent()
+                            val c = firstMove.changes.firstOrNull { it.id == down.id }
+                            if (c != null) {
+                                val dx = kotlin.math.abs(c.position.x - down.position.x)
+                                val dy = kotlin.math.abs(c.position.y - down.position.y)
+                                if (dx > dy && dx > 8f) {
+                                    // 横向手势：不 consume，直接结束本次手势。
+                                    return@awaitEachGesture
+                                }
+                            }
+                        }
                         interacting = true
                         val rowPx = rowH.toPx()
                         fun pick(y: Float) {

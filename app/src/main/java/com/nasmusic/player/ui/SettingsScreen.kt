@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -92,6 +93,9 @@ fun SettingsScreen(
     val sleepRemaining by playerVm.sleepRemainingMs.collectAsStateWithLifecycle()
     // 歌词源地址随服务自动探测结果刷新，显示的就是实际生效的原地址
     val musicDlBaseUrl by vm.musicDlBaseUrl.collectAsStateWithLifecycle()
+    val musicDlStatus by vm.musicDlStatus.collectAsStateWithLifecycle()
+    val musicDlSources by vm.musicDlSources.collectAsStateWithLifecycle()
+    val musicDlSelected by vm.musicDlSelected.collectAsStateWithLifecycle()
     var cacheVersion by remember { mutableStateOf(0) }
     var cacheInfo by remember { mutableStateOf(0 to 0L) }
     var limit by remember(settings.cacheLimitMb) { mutableStateOf(settings.cacheLimitMb.toFloat()) }
@@ -316,6 +320,29 @@ fun SettingsScreen(
                 "默认关闭，播放页始终使用你选中的固定主题色；开启后才随专辑封面换色",
                 settings.artworkTint
             ) { vm.setArtworkTint(it) }
+            // 竖屏播放页色源：跟随封面（每首歌个性色，默认）/ 跟随主题色（TEAL 下还原参考图青绿）
+            Text("播放页色源（竖屏）", style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 12.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp)) {
+                listOf("ARTWORK" to "跟随封面", "THEME" to "跟随主题色").forEach { (key, label) ->
+                    TinyChip(
+                        text = label,
+                        selected = settings.playerColorSource == key,
+                        onClick = { vm.setPlayerColorSource(key) }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+            }
+            InfoText(
+                "跟随封面：播放页取当前专辑主色，每首歌不同；跟随主题色：使用上方所选配色" +
+                    "（选「水纹青绿」即还原参考图青绿氛围）。",
+                Modifier.padding(top = 6.dp)
+            )
+            SettingSwitchRow(
+                "水波纹光影",
+                "竖屏播放页背景叠加缓慢漂移的水纹光斑；性能敏感设备可关闭",
+                settings.waterRipple
+            ) { vm.setWaterRipple(it) }
             SettingSwitchRow(
                 "自动下载专辑封面",
                 "本地无封面时联网匹配并缓存；匹配不到则显示动态光影封面",
@@ -506,9 +533,13 @@ fun SettingsScreen(
 
         // 搜索结果 / 网络音源下载目录：输入框右侧「+」打开系统文件夹选择器，
         // 选中的目录树会真正作为写入目标（不再只是填一个地址）。
-        SectionCard("搜索下载文件夹", Icons.Default.Folder) {
+        SectionCard("搜索下载文件夹", Icons.Default.Folder, collapsible = true) {
             val context = LocalContext.current
-            var folderInput by remember(settings.downloadFolder) { mutableStateOf(settings.downloadFolder) }
+            // 折叠会移除 content 组合，用 rememberSaveable 保住未保存的输入与待选目录，
+            // 展开后不会突然跳回已保存值。
+            var folderInput by rememberSaveable(settings.downloadFolder) {
+                mutableStateOf(settings.downloadFolder)
+            }
             // 本次新选中的目录，点「保存」时写入；未新选时沿用已保存的目录。
             var pendingTree by rememberSaveable { mutableStateOf<String?>(null) }
             val treeLauncher = rememberLauncherForActivityResult(
@@ -543,28 +574,53 @@ fun SettingsScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(6.dp))
-                TextButton(onClick = { vm.setDownloadFolder(folderInput, activeTree) }) { Text("保存") }
+                TextButton(onClick = {
+                    vm.setDownloadFolder(folderInput, activeTree)
+                    pendingTree = null
+                }) { Text("保存") }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            // 生效位置读已保存设置，不是输入框的临时值：点「保存」后这里立刻刷新，
+            // 明确显示新下载会落到哪个文件夹，未保存的改动单独提示「待保存」。
+            val savedPath = DownloadFolder.effectivePath(settings.downloadFolder, settings.downloadTreeUri)
+            val pendingPath = DownloadFolder.effectivePath(folderInput, activeTree)
+            val hasPending = pendingPath != savedPath
+            Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(top = 8.dp)) {
                 Column(Modifier.weight(1f)) {
+                    Text(
+                        "当前下载位置",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        savedPath,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    Text(
+                        if (settings.downloadTreeUri.isNotBlank()) "自定义文件夹 · 通过系统文件夹选择器选中"
+                        else "系统「音乐」公共目录",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                     if (pickedLabel != null) {
                         Text(
-                            "已选文件夹：$pickedLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            if (folderInput.isBlank()) "直接保存到该文件夹"
-                            else "子目录：${DownloadFolder.displayPath(folderInput)}",
+                            "已选文件夹：$pickedLabel" +
+                                if (folderInput.isBlank()) " · 直接保存到该文件夹"
+                                else " · 子目录：${DownloadFolder.displayPath(folderInput)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
                         )
-                    } else {
+                    }
+                    if (hasPending) {
                         Text(
-                            DownloadFolder.displayPath(folderInput),
+                            "待保存：$pendingPath（点「保存」后生效）",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.padding(top = 4.dp)
                         )
                     }
                 }
@@ -576,7 +632,8 @@ fun SettingsScreen(
             InfoText(
                 "点右侧「+」用系统文件夹选择器直接选目录，保存后在线搜索结果与网络音源歌曲都下载到该目录；" +
                     "输入框可另填其下的子目录名（可用 / 分隔多级），留空即直接保存。未选目录时下载到「音乐」目录下的这个文件夹。" +
-                    "为空或含非法字符时自动回落到 NasMusic；仅对保存后的新下载生效，已下载的文件不会移动。",
+                    "为空或含非法字符时自动回落到 NasMusic；仅对保存后的新下载生效，已下载的文件不会移动。" +
+                    "上方「当前下载位置」显示的是保存后真正生效的完整路径；未点保存的改动会提示「待保存」。",
                 Modifier.padding(top = 6.dp)
             )
         }
@@ -604,18 +661,61 @@ fun SettingsScreen(
                     Spacer(Modifier.width(6.dp))
                 }
             }
-            InfoText(
-                "下载歌词优先使用「搜索歌曲的下载源」已解析好的歌词（/api/lyric/<token>，与播放、下载、封面同一条服务端链路），" +
-                    "下载到本地的歌曲也会记住这条原地址，可随时重新下载；服务端没有歌词时才回落到 LRCLIB 与网易云音乐。" +
-                    "下载歌词时会一并保存同一音源的专辑封面，两者都放在应用私有目录，不写入系统媒体库。播放页可手动搜索并挑选版本。",
-                Modifier.padding(top = 6.dp)
-            )
-            Text(
-                "歌词源地址：$musicDlBaseUrl/api/lyric/<token>",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            if (musicDlStatus.state == "connected") {
+                // 服务已连接：桌面工程 SUPPORTED_SOURCES 的四个平台全部加载，
+                // 搜索走 /api/search 四路并发，下载歌词走每条结果自己的 /api/lyric/<token>。
+                Text(
+                    "搜索音源 · 已启用 ${musicDlSelected.size}/${musicDlSources.size}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+                Row(
+                    Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 4.dp)
+                ) {
+                    musicDlSources.forEach { source ->
+                        TinyChip(
+                            text = source.label,
+                            selected = source.id in musicDlSelected,
+                            onClick = { vm.toggleMusicDlSource(source.id) }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                InfoText(
+                    "下载歌词固定使用「搜索下载源」：与搜索下载音乐同一台服务、同一个 token，"
+                        + "只是把地址从 /api/stream/<token> 换成 /api/lyric/<token>。"
+                        + "桌面工程四个音源（咪咕 / 网易云 / 酷我 / QQ）的每条结果都带这个 token，"
+                        + "下载到本地的歌曲也会记住它，可随时重新下载同一份歌词。"
+                        + "仅当该源没有歌词时才回落到 LRCLIB / 网易云音乐；下载歌词会一并保存同一 token 的专辑封面。",
+                    Modifier.padding(top = 6.dp)
+                )
+                Text(
+                    "下载歌词源地址（= 搜索下载音乐源）：$musicDlBaseUrl/api/lyric/<token>",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                InfoText(
+                    "已连接 · <token> 是每首歌在服务端注册表里的标识，四路音源通用；服务地址变化时自动更新，不需要手填。",
+                    Modifier.padding(top = 2.dp)
+                )
+            } else {
+                Text(
+                    "音源服务未连接" + if (musicDlStatus.detail.isBlank()) "" else "：${musicDlStatus.detail}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                InfoText(
+                    "搜索音源需要在连接服务后才能查看与切换（咪咕音乐只有服务端能提供）；"
+                        + "未连接时搜索页自动使用内置的四个同名音源，不影响正常搜索与播放。"
+                        + "歌词此时回落到 LRCLIB / 网易云音乐，也可在上方「歌词源」里直接指定。",
+                    Modifier.padding(top = 2.dp)
+                )
+                TextButton(onClick = { vm.loadMusicDlSources() }) { Text("重新检测") }
+            }
             Text(
                 "时间偏移：${settings.lyricsOffsetMs} ms",
                 style = MaterialTheme.typography.bodyMedium,
@@ -684,7 +784,14 @@ fun SettingsScreen(
                 "Kotlin · Compose · MVVM · Room · Media3 · SMBJ · OkHttp",
                 Modifier.padding(top = 4.dp)
             )
-            InfoText("v2.1.2 · 轻量 · 无广告 · 支持车机/平板双栏", Modifier.padding(top = 4.dp))
+            InfoText(
+                "${runCatching {
+                    @Suppress("DEPRECATION")
+                    LocalContext.current.packageManager
+                        .getPackageInfo(LocalContext.current.packageName, 0).versionName
+                }.getOrDefault("") ?: ""} · 轻量 · 无广告 · 支持车机/平板双栏",
+                Modifier.padding(top = 4.dp)
+            )
         }
         Spacer(Modifier.height(12.dp))
     }
